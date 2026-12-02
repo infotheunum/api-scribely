@@ -30,13 +30,27 @@ SPARSE_BODY_MIN_CHARS = 500
 SPARSE_TARGET_MIN = 500
 SPARSE_TARGET_MAX = 900
 
+# Below this (article body only, not title wrapper): refuse rewrite.
+# Empty CoinDesk “live updates” RSS was hitting hard-min 500 → ~600 chars of water.
+MIN_REWRITABLE_SOURCE_BODY_CHARS = 280
+
 
 def is_sparse_source(source_chars: int) -> bool:
     return max(0, int(source_chars)) < SPARSE_SOURCE_CHARS
 
 
+def is_unrewritable_source_body(body_chars: int) -> bool:
+    """True for headline-only / empty RSS — do not call the rewriter."""
+    return max(0, int(body_chars)) < MIN_REWRITABLE_SOURCE_BODY_CHARS
+
+
 def body_min_chars_for_source(source_chars: int) -> int:
-    """Editorial hard-min: lower for sparse/truncated sources."""
-    if is_sparse_source(source_chars):
-        return SPARSE_BODY_MIN_CHARS
+    """Editorial hard-min: lower for sparse/truncated sources.
+
+    Never demand a rewrite longer than the usable source mass on sparse
+    inputs — that was forcing meta-filler up to SPARSE_BODY_MIN_CHARS.
+    """
+    n = max(0, int(source_chars))
+    if is_sparse_source(n):
+        return max(200, min(SPARSE_BODY_MIN_CHARS, n))
     return BODY_MIN_CHARS
