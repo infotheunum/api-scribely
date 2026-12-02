@@ -606,6 +606,7 @@ def _has_magnitude_suffix(raw: str) -> bool:
 
 
 def _same_significant_digits(a: float, b: float) -> bool:
+    """Shared mantissa prefix — need ≥2 digits so day «1» ≠ «$1,07 млрд»."""
     if a <= 0 or b <= 0:
         return False
     sa = f"{a:.12g}".replace(".", "").lstrip("0")
@@ -613,7 +614,25 @@ def _same_significant_digits(a: float, b: float) -> bool:
     if not sa or not sb:
         return False
     prefix = min(4, len(sa), len(sb))
+    if prefix < 2:
+        return False
     return sa[:prefix] == sb[:prefix]
+
+
+def _kinds_compatible_for_distortion(a: _NumberHit, b: _NumberHit) -> bool:
+    """Bare day/count must not pair with money/$0.80 as «magnitude distortion»."""
+    if a.kind == b.kind:
+        return True
+    moneyish = {"money", "crypto"}
+    if a.kind in moneyish and b.kind in moneyish:
+        return True
+    # Truncated money without suffix is tagged plain — allow vs money only
+    # when the plain side is not a tiny calendar-like integer.
+    if {a.kind, b.kind} <= {"money", "plain"}:
+        plain = a if a.kind == "plain" else b
+        if plain.value >= 100:
+            return True
+    return False
 
 
 def _is_magnitude_distortion(a: float, b: float) -> bool:
@@ -749,7 +768,9 @@ def compare_facts(
         for j, rew in enumerate(rew_numbers):
             if j in matched_rew_for_req:
                 continue
-            if _is_magnitude_distortion(src.value, rew.value):
+            if _kinds_compatible_for_distortion(src, rew) and _is_magnitude_distortion(
+                src.value, rew.value
+            ):
                 distorted_findings.append(
                     finding(
                         severity="critical",
@@ -784,7 +805,9 @@ def compare_facts(
             if _numbers_match(src, rew):
                 matched_rew_in_sources.add(j)
                 break
-            if _is_magnitude_distortion(src.value, rew.value):
+            if _kinds_compatible_for_distortion(src, rew) and _is_magnitude_distortion(
+                src.value, rew.value
+            ):
                 # Distortion vs a non-required source figure is still invented/wrong.
                 matched_rew_in_sources.add(j)
                 distorted_findings.append(

@@ -24,10 +24,11 @@ BODY_SOFT_MAX_CHARS = 4000
 BODY_MAX_CHARS = BODY_SOFT_MAX_CHARS
 
 # Truncated RSS / headline-only: do not demand 1500–3000 of invented copy.
-SPARSE_SOURCE_CHARS = 800
-SPARSE_BODY_MIN_CHARS = 900
-SPARSE_TARGET_MIN = 900
-SPARSE_TARGET_MAX = 1400
+# Teasers (~1–2 sentences) must stay short — padding was the Dec 2026 water.
+SPARSE_SOURCE_CHARS = 1000
+SPARSE_BODY_MIN_CHARS = 500
+SPARSE_TARGET_MIN = 500
+SPARSE_TARGET_MAX = 900
 
 
 def is_sparse_source(source_chars: int) -> bool:

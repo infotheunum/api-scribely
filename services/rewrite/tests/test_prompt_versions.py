@@ -33,6 +33,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V32_NOTES,
     PROMPT_V42_NOTES,
     PROMPT_V43_NOTES,
+    PROMPT_V44_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -46,6 +47,7 @@ from rewrite_app.prompt.versions import (
     create_v32_from_active,
     create_v42_compact_from_active,
     create_v43_compact_from_active,
+    create_v44_compact_from_active,
     get_active_prompt_version,
 )
 
@@ -374,4 +376,23 @@ def test_v43_compact_includes_title_lead_rules(clean_db):
     assert "Без цифр" in candidate.template
     assert "Не копируй заголовок" in candidate.template
     again = create_v43_compact_from_active(clean_db)
+    assert again.id == candidate.id
+
+
+def test_v44_compact_anti_water_sparse(clean_db):
+    active = PromptVersion(
+        template="old",
+        status=PromptVersionStatus.ACTIVE,
+        notes="v43",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v44_compact_from_active(clean_db)
+    assert candidate.status == PromptVersionStatus.DRAFT
+    assert candidate.notes == PROMPT_V44_NOTES
+    assert "Факты кончились — СТОП" in candidate.template
+    assert "Обобщая" in candidate.template
+    assert "hard-min 1500" not in candidate.template
+    again = create_v44_compact_from_active(clean_db)
     assert again.id == candidate.id
