@@ -54,6 +54,28 @@ def test_enrich_cluster_keeps_editorial_exclusion_flags(clean_db, monkeypatch):
     assert result.exclusion_evidence == "Материал посвящен выборам"
 
 
+def test_enrich_forces_promotional_from_compliance_prefix(clean_db, monkeypatch):
+    monkeypatch.setattr(
+        "rewrite_app.enrich.enrichment.call_with_rotation",
+        lambda *a, **kw: (
+            '{"facts": [], "press_release": false, "regulated": false, '
+            '"market_sensitive": false, "fact_conflict": false, "fact_conflict_note": "", '
+            '"political_core": false, "promotional_or_partner": false, '
+            '"exclusion_evidence": ""}',
+            "qwen",
+            "qwen-plus",
+            _USAGE,
+        ),
+    )
+    sources = (
+        "[COMPLIANCE: sponsored_or_partner — «Sponsored»]\n\n"
+        "Novee launched Infrastructure Pentesting for corporate networks."
+    )
+    result, *_ = enrich_cluster(clean_db, RewriteSettings(), sources_text=sources)
+    assert result.promotional_or_partner is True
+    assert "Sponsored" in result.exclusion_evidence
+
+
 def test_enrich_cluster_regenerates_on_invalid_json_then_succeeds(clean_db, monkeypatch):
     responses = iter(
         [
