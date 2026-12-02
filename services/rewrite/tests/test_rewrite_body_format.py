@@ -56,6 +56,30 @@ def test_body_to_html_escapes_and_wraps_paragraphs():
     )
 
 
+def test_body_to_html_maps_markdown_h2_blocks():
+    text = (
+        "Lead paragraph with context.\n\n"
+        "## Why it matters\n\n"
+        "Second paragraph.\n\n"
+        "## Risks & <ops>\n\n"
+        "Closing paragraph."
+    )
+    html = body_to_html(text)
+    assert html == (
+        "<p>Lead paragraph with context.</p>"
+        "<h2>Why it matters</h2>"
+        "<p>Second paragraph.</p>"
+        "<h2>Risks &amp; &lt;ops&gt;</h2>"
+        "<p>Closing paragraph.</p>"
+    )
+
+
+def test_paragraph_count_skips_markdown_h2_blocks():
+    text = "Lead.\n\n## Section\n\nMiddle.\n\nClosing."
+    assert paragraph_count(text) == 3
+    assert "## Section" in text
+
+
 def test_normalize_replaces_unicode_wide_spaces():
     # em-space, nbsp, narrow nbsp — as seen in LLM titles like "$30 млн"
     text = "Lead\u2003with\u00a0wide.\n\nMiddle\u202fpara.\n\nClosing  double."
