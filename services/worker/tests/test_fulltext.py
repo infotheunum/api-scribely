@@ -96,6 +96,46 @@ def test_fetch_full_text_skips_video_urls(monkeypatch):
     assert fetch_full_text("https://www.bloomberg.com/news/videos/x/y-video") is None
 
 
+def test_fetch_article_prefixes_html_sponsored_badge(monkeypatch):
+    html = (
+        '<span class="super-content-mark">Sponsored</span>'
+        "<article><p>" + ("Novee launches infrastructure pentesting. " * 20) + "</p></article>"
+        "<aside><a rel='nofollow sponsored noopener' href='/ad'>ad</a></aside>"
+    )
+
+    class _Response:
+        text = html
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr("common.fulltext.httpx.get", lambda *a, **kw: _Response())
+    monkeypatch.setattr(
+        "common.fulltext.trafilatura.extract",
+        lambda *a, **kw: "Novee launches infrastructure pentesting for networks.",
+    )
+
+    fetched = fetch_article("https://www.helpnetsecurity.com/2026/12/02/novee/")
+    assert fetched.text is not None
+    assert "[COMPLIANCE: sponsored_or_partner" in fetched.text
+    assert "Sponsored" in fetched.text
+
+
+def test_probe_page_sponsor_marker_reads_badge(monkeypatch):
+    from common.fulltext import probe_page_sponsor_marker
+
+    html = '<span class="super-content-mark">Sponsored</span><p>Body</p>'
+
+    class _Response:
+        text = html
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr("common.fulltext.httpx.get", lambda *a, **kw: _Response())
+    assert probe_page_sponsor_marker("https://example.com/sponsored") == "Sponsored"
+
+
 def test_fetch_full_text_prefers_story_body_over_takeaway(monkeypatch):
     payload = {
         "props": {

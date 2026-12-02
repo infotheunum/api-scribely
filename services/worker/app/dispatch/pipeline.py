@@ -7,6 +7,7 @@ from threading import Lock
 from zoneinfo import ZoneInfo
 
 import grpc
+from common.fulltext import probe_page_sponsor_marker
 from common.generation_hours import (
     effective_daily_limit,
     manual_burst_remaining,
@@ -16,6 +17,7 @@ from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.llm_token_totals import record_token_usage
 from common.pipeline_telemetry import record_dispatch_cycle_result
 from common.rewrite_body_limits import is_unrewritable_source_body
+from common.sponsor_markers import find_sponsor_marker
 from common.token_usage import TokenUsage
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
 from db.app_settings import get_setting, set_setting
@@ -72,6 +74,26 @@ def _active_quarantined_cluster_ids(db: Session) -> set:
             select(ClusterQuarantine.cluster_id).where(ClusterQuarantine.released_at.is_(None))
         )
     )
+
+
+def _sponsored_source_evidence(sources: list[rewrite_pb2.SourceRef]) -> str | None:
+    """Sponsored / partner before Enrich+Rewrite (editorial: check page, not LLM alone)."""
+    for ref in sources:
+        for blob in (ref.title, ref.excerpt_or_full_text, ref.url, ref.source_name):
+            hit = find_sponsor_marker(blob)
+            if hit:
+                return hit
+    # Bodies ingested from RSS often lack the page badge — probe primary URLs.
+    seen: set[str] = set()
+    for ref in sources:
+        url = (ref.url or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        hit = probe_page_sponsor_marker(url)
+        if hit:
+            return hit
+    return None
 
 
 def _quarantine_cluster(
@@ -331,6 +353,21 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
                         "cluster %s quarantined: source_too_thin body_chars=%s",
                         cluster.id,
                         body_chars,
+                    )
+                    continue
+                sponsor_hit = _sponsored_source_evidence(sources)
+                if sponsor_hit is not None:
+                    _quarantine_cluster(
+                        db,
+                        cluster.id,
+                        QuarantineReason.PROMOTIONAL_OR_PARTNER,
+                        f"sponsored/partner source marker «{sponsor_hit}»",
+                    )
+                    db.commit()
+                    logger.info(
+                        "cluster %s quarantined: promotional_or_partner marker=%s",
+                        cluster.id,
+                        sponsor_hit,
                     )
                     continue
                 near_dup = find_editorial_near_duplicate(db, cluster)
