@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from rewrite_app.rewrite.banned_phrases import find_banned_phrases, get_banned_phrases
+from rewrite_app.rewrite.domain_terms import check_domain_terms
 from rewrite_app.rewrite.fact_diff import compare_facts
 from rewrite_app.rewrite.financial_glossary import (
     find_glossary_confusions,
@@ -36,7 +37,7 @@ def run_filters_1_5(
     glossary: list | None = None,
     title_body_pairs: list[tuple[str, str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Deterministic filters: facts / quotes / banned / glossary / hedges / title_lead / structure."""
+    """Deterministic filters: facts / quotes / banned / glossary / hedges / domain / structure."""
     filters = empty_filters()
     fact_parts = compare_facts(
         source_text=source_text,
@@ -54,6 +55,10 @@ def run_filters_1_5(
         glossary=glossary,
     )
     filters["hedges"] = check_hedges(source_text=source_text, rewrite_text=rewrite_text)
+    filters["domain_terms"] = check_domain_terms(
+        source_text=source_text,
+        rewrite_text=rewrite_text,
+    )
     if title_body_pairs:
         filters["title_lead"] = check_title_lead_pairs(
             title_body_pairs,

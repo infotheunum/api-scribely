@@ -15,6 +15,7 @@ from rewrite_app.prompt.style_guide import (
     V29_AUDIT_FIDELITY_APPENDIX,
     V30_GLOSSARY_ATTRIBUTION_APPENDIX,
     V31_STRUCTURE_SEO_APPENDIX,
+    V32_DOMAIN_TERMS_APPENDIX,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -66,6 +67,11 @@ PROMPT_V30_NOTES = (
 )
 PROMPT_V31_NOTES = (
     "v31 — structure/lead digit, RU money typography, SEO OG/slug (audit P2); "
+    "seeded 2026-12-02"
+)
+PROMPT_V32_NOTES = (
+    "v41 — domain terms on top of v40: PQ/PAI inversion ban, hash-sigs, "
+    "ML-KEM≠ML-DSA, proposed≠approved, roadmap coverage (audit P3); "
     "seeded 2026-12-02"
 )
 
@@ -277,6 +283,23 @@ def create_v31_from_active(db: Session) -> PromptVersion:
         template=f"{active.template.rstrip()}\n\n{V31_STRUCTURE_SEO_APPENDIX}",
         status=PromptVersionStatus.DRAFT,
         notes=PROMPT_V31_NOTES,
+    )
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+def create_v32_from_active(db: Session) -> PromptVersion:
+    """Append domain-terms brief as DRAFT without replacing ACTIVE."""
+    existing = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V32_NOTES))
+    if existing is not None:
+        return existing
+    active = get_active_prompt_version(db)
+    version = PromptVersion(
+        template=f"{active.template.rstrip()}\n\n{V32_DOMAIN_TERMS_APPENDIX}",
+        status=PromptVersionStatus.DRAFT,
+        notes=PROMPT_V32_NOTES,
     )
     db.add(version)
     db.commit()

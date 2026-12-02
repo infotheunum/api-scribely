@@ -4,11 +4,16 @@ from db.app_settings import set_setting
 from db.enums import DraftStatus, QuarantineReason, SourceTier, SourceType, TopicStatus
 from db.models import ClusterQuarantine, Draft, NewsCluster, RawItem, Source
 from worker_app.dispatch.editorial_near_dup import (
+    DEFAULT_THRESHOLD,
     ENABLED_KEY,
     THRESHOLD_KEY,
     find_editorial_near_duplicate,
 )
 from worker_app.dispatch.pipeline import run_dispatch_cycle
+
+
+def test_editorial_near_dup_default_threshold_is_088():
+    assert DEFAULT_THRESHOLD == 0.88
 
 
 def _vec(*vals: float) -> list[float]:
@@ -67,7 +72,7 @@ def test_find_editorial_near_duplicate_matches_recent_draft(clean_db):
 
     assert match is not None
     assert match.peer_cluster_id == drafted.id
-    assert match.score >= 0.92
+    assert match.score >= 0.88
 
 
 def test_find_editorial_near_duplicate_respects_disable_flag(clean_db):
