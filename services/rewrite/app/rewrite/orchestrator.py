@@ -28,6 +28,7 @@ from rewrite_app.prompt.style_guide import (
     BODY_SOFT_MAX_CHARS,
     REWRITE_FIDELITY_CONTRACT,
 )
+from rewrite_app.rewrite.financial_glossary import get_glossary, glossary_prompt_block
 from rewrite_app.rewrite.openrouter_client import extract_json
 from rewrite_app.rewrite.rewrite_review import run_rewrite_review
 from rewrite_app.rewrite.rotation import AllKeysExhaustedError, call_with_rotation
@@ -327,6 +328,7 @@ def rewrite_cluster(
     system_prompt = (
         f"{prompt_version.template.rstrip()}\n\n{_body_length_rule(locales, profile)}\n\n"
         f"{REWRITE_FIDELITY_CONTRACT}\n\n"
+        f"{glossary_prompt_block(get_glossary(db))}\n\n"
         f"{site_category_prompt_block(db)}"
     )
     critical_facts_block = bool(

@@ -14,6 +14,8 @@ FILTER_KEYS = (
     "distorted",
     "quotes",
     "banned",
+    "glossary",
+    "hedges",
     "title_lead",
     "semantic",
 )
