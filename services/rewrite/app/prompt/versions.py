@@ -13,6 +13,7 @@ from rewrite_app.prompt.style_guide import (
     V27_EDITORIAL_SESSION_APPENDIX,
     V28_TITLE_LEAD_APPENDIX,
     V29_AUDIT_FIDELITY_APPENDIX,
+    V30_GLOSSARY_ATTRIBUTION_APPENDIX,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -57,6 +58,10 @@ PROMPT_V29_NOTES = (
     "v29 — Dec 2026 audit fidelity: date/year lock, number+definition, hedges, "
     "no false causality, no anonymous experts, sparse-source honesty; "
     "seeded 2026-12-02"
+)
+PROMPT_V30_NOTES = (
+    "v30 — financial glossary confusions, hedge retention, impersonal "
+    "attribution ban (audit P1); seeded 2026-12-02"
 )
 
 
@@ -233,6 +238,23 @@ def create_v29_from_active(db: Session) -> PromptVersion:
         template=f"{active.template.rstrip()}\n\n{V29_AUDIT_FIDELITY_APPENDIX}",
         status=PromptVersionStatus.DRAFT,
         notes=PROMPT_V29_NOTES,
+    )
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+def create_v30_from_active(db: Session) -> PromptVersion:
+    """Append glossary/hedges/attribution brief as DRAFT without replacing ACTIVE."""
+    existing = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V30_NOTES))
+    if existing is not None:
+        return existing
+    active = get_active_prompt_version(db)
+    version = PromptVersion(
+        template=f"{active.template.rstrip()}\n\n{V30_GLOSSARY_ATTRIBUTION_APPENDIX}",
+        status=PromptVersionStatus.DRAFT,
+        notes=PROMPT_V30_NOTES,
     )
     db.add(version)
     db.commit()
