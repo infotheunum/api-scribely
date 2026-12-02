@@ -87,6 +87,10 @@ PROMPT_V44_NOTES = (
     "v44 — COMPACT anti-water on sparse/teaser + volume from user message; "
     "no filler triples; seeded 2026-12-02"
 )
+PROMPT_V45_NOTES = (
+    "v45 — COMPACT: title without figures/word-numbers; tag slug no doubling; "
+    "seeded 2026-12-02"
+)
 
 
 def _create_active(db: Session, *, notes: str) -> PromptVersion:
@@ -369,6 +373,23 @@ def create_v44_compact_from_active(db: Session) -> PromptVersion:
         template=COMPACT_SYSTEM_PROMPT,
         status=PromptVersionStatus.DRAFT,
         notes=PROMPT_V44_NOTES,
+    )
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+def create_v45_compact_from_active(db: Session) -> PromptVersion:
+    """Reseed compact: no figures in title + clean tag slugs."""
+    existing = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V45_NOTES))
+    if existing is not None:
+        return existing
+    get_active_prompt_version(db)
+    version = PromptVersion(
+        template=COMPACT_SYSTEM_PROMPT,
+        status=PromptVersionStatus.DRAFT,
+        notes=PROMPT_V45_NOTES,
     )
     db.add(version)
     db.commit()

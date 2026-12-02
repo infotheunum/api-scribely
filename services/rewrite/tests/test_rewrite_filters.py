@@ -169,6 +169,17 @@ def test_filter_distorted_magnitude():
     assert result["distorted"]["status"] == "critical"
 
 
+def test_filter_market_word_not_missing_month_date():
+    from rewrite_app.rewrite.fact_diff import extract_dates
+
+    source = "Prediction markets also show elevated odds of a drop below $0.90."
+    assert not any(
+        (hit.raw or "").lower() in {"mar", "dec", "market"}
+        or (hit.month == 3 and hit.day is None and hit.year is None)
+        for hit in extract_dates(source)
+    )
+
+
 def test_filter_day_of_month_not_distorted_to_aum():
     """«December 1» day must not pair with «$1.07 billion» as magnitude FP."""
     source = (

@@ -34,6 +34,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V42_NOTES,
     PROMPT_V43_NOTES,
     PROMPT_V44_NOTES,
+    PROMPT_V45_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -48,6 +49,7 @@ from rewrite_app.prompt.versions import (
     create_v42_compact_from_active,
     create_v43_compact_from_active,
     create_v44_compact_from_active,
+    create_v45_compact_from_active,
     get_active_prompt_version,
 )
 
@@ -396,3 +398,19 @@ def test_v44_compact_anti_water_sparse(clean_db):
     assert "hard-min 1500" not in candidate.template
     again = create_v44_compact_from_active(clean_db)
     assert again.id == candidate.id
+
+
+def test_v45_compact_title_no_figures(clean_db):
+    active = PromptVersion(
+        template="old",
+        status=PromptVersionStatus.ACTIVE,
+        notes="v44",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v45_compact_from_active(clean_db)
+    assert candidate.notes == PROMPT_V45_NOTES
+    assert "без «пять недель»" in candidate.template
+    assert "не rippleripple" in candidate.template
+    assert create_v45_compact_from_active(clean_db).id == candidate.id

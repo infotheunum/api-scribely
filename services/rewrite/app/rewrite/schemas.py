@@ -53,9 +53,30 @@ class ImageBriefSchema(BaseModel):
     image_source_suggestion: str = ""
 
 
+def _collapse_doubled_slug(slug: str) -> str:
+    """Fix model glitches like ``rippleripple`` → ``ripple``."""
+    cleaned = re.sub(r"[^a-z0-9-]+", "", (slug or "").strip().lower())
+    cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
+    if len(cleaned) >= 6 and len(cleaned) % 2 == 0:
+        half = len(cleaned) // 2
+        if cleaned[:half] == cleaned[half:] and "-" not in cleaned[:half]:
+            return cleaned[:half]
+    return cleaned
+
+
 class TagCandidateSchema(BaseModel):
     slug: str
     name: str
+
+    @model_validator(mode="after")
+    def _normalize_slug(self) -> TagCandidateSchema:
+        self.slug = _collapse_doubled_slug(self.slug)
+        self.name = (self.name or "").strip()
+        if not self.slug and self.name:
+            self.slug = _collapse_doubled_slug(
+                re.sub(r"[^a-z0-9]+", "-", self.name.casefold()).strip("-")
+            )
+        return self
 
 
 _YO_MAP = str.maketrans({"ё": "е", "Ё": "Е"})

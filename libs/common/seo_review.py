@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_NUMBER = re.compile(r"(?<![\w])(?:[$€₽£])?\d+(?:[.,]\d+)?(?:\s?(?:%|млрд|млн|тыс\.?)?)")
+# Trailing space only when a unit follows — bare «1 » must not capture the space.
+_NUMBER = re.compile(
+    r"(?<![\w])(?:[$€₽£])?\d+(?:[.,]\d+)?(?:\s*(?:%|млрд|млн|тыс\.?))?"
+)
 _WORD = re.compile(r"[A-Za-zА-Яа-яЁё]{4,}")
 _SLUG_OK = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _STOP_WORDS = {
@@ -28,13 +31,33 @@ def _terms(value: str) -> set[str]:
     }
 
 
+def _norm_num_blob(text: str) -> str:
+    """Strip spaces; unify decimal comma/dot and dashes so range endpoints match."""
+    return (
+        (text or "")
+        .replace(" ", "")
+        .replace(",", ".")
+        .replace("–", "-")
+        .replace("—", "-")
+        .replace("−", "-")
+    )
+
+
 def _unsupported_numbers(value: str, body: str) -> list[str]:
-    body_normalized = body.replace(" ", "")
-    return [
-        token
-        for token in _NUMBER.findall(value)
-        if token.replace(" ", "") not in body_normalized
-    ]
+    """Flag SEO numbers absent from body; `$0,96` is OK if body has `$0,94–0,96`."""
+    body_normalized = _norm_num_blob(body)
+    unsupported: list[str] = []
+    for token in _NUMBER.findall(value):
+        compact = _norm_num_blob(token)
+        if compact and compact in body_normalized:
+            continue
+        # Compare numeric core only (`$0.96` → `0.96`) against body/ranges.
+        core_match = re.search(r"\d+(?:\.\d+)?", compact)
+        core = core_match.group(0) if core_match else ""
+        if core and core in body_normalized:
+            continue
+        unsupported.append(token)
+    return unsupported
 
 
 def review_seo_pack(
