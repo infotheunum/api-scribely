@@ -9,8 +9,9 @@ hash-based signatures, теряет пункты roadmap, оставляет `br
 
 ## What Changes
 
-- Prompt V32 DRAFT appendix (PQ/PAI, hash-sigs, ML-KEM≠ML-DSA, proposed≠approved,
-  roadmap coverage, запрет связок, `##` при ≥3 блоках).
+- Prompt appendix V32 в коде → DRAFT notes **v41** (поверх ACTIVE v40):
+  PQ/PAI, hash-sigs, ML-KEM≠ML-DSA, proposed≠approved, roadmap coverage,
+  запрет связок, `##` при ≥3 блоках.
 - Advisory filter `domain_terms` (critical на инверсию PQ/PAI).
 - Banned defaults: `breakthroughs`, `В завершение`, `В заключение`.
 - RU copy cleanup post-process (`ИИ моделей`, склеенные ФИО).

@@ -70,8 +70,9 @@ PROMPT_V31_NOTES = (
     "seeded 2026-12-02"
 )
 PROMPT_V32_NOTES = (
-    "v32 — domain terms: PQ/PAI inversion ban, hash-sigs, ML-KEM≠ML-DSA, "
-    "proposed≠approved, roadmap coverage (audit P3); seeded 2026-12-02"
+    "v41 — domain terms on top of v40: PQ/PAI inversion ban, hash-sigs, "
+    "ML-KEM≠ML-DSA, proposed≠approved, roadmap coverage (audit P3); "
+    "seeded 2026-12-02"
 )
 
 
