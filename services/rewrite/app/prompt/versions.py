@@ -14,6 +14,7 @@ from rewrite_app.prompt.style_guide import (
     V28_TITLE_LEAD_APPENDIX,
     V29_AUDIT_FIDELITY_APPENDIX,
     V30_GLOSSARY_ATTRIBUTION_APPENDIX,
+    V31_STRUCTURE_SEO_APPENDIX,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -62,6 +63,10 @@ PROMPT_V29_NOTES = (
 PROMPT_V30_NOTES = (
     "v30 — financial glossary confusions, hedge retention, impersonal "
     "attribution ban (audit P1); seeded 2026-12-02"
+)
+PROMPT_V31_NOTES = (
+    "v31 — structure/lead digit, RU money typography, SEO OG/slug (audit P2); "
+    "seeded 2026-12-02"
 )
 
 
@@ -255,6 +260,23 @@ def create_v30_from_active(db: Session) -> PromptVersion:
         template=f"{active.template.rstrip()}\n\n{V30_GLOSSARY_ATTRIBUTION_APPENDIX}",
         status=PromptVersionStatus.DRAFT,
         notes=PROMPT_V30_NOTES,
+    )
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+def create_v31_from_active(db: Session) -> PromptVersion:
+    """Append structure/SEO brief as DRAFT without replacing ACTIVE."""
+    existing = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V31_NOTES))
+    if existing is not None:
+        return existing
+    active = get_active_prompt_version(db)
+    version = PromptVersion(
+        template=f"{active.template.rstrip()}\n\n{V31_STRUCTURE_SEO_APPENDIX}",
+        status=PromptVersionStatus.DRAFT,
+        notes=PROMPT_V31_NOTES,
     )
     db.add(version)
     db.commit()

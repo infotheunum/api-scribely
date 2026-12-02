@@ -17,6 +17,7 @@ FILTER_KEYS = (
     "glossary",
     "hedges",
     "title_lead",
+    "structure",
     "semantic",
 )
 
