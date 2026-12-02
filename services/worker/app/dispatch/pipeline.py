@@ -15,6 +15,7 @@ from common.generation_hours import (
 from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.llm_token_totals import record_token_usage
 from common.pipeline_telemetry import record_dispatch_cycle_result
+from common.rewrite_body_limits import is_unrewritable_source_body
 from common.token_usage import TokenUsage
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
 from db.app_settings import get_setting, set_setting
@@ -173,7 +174,9 @@ def _build_source_refs(cluster: NewsCluster) -> list[rewrite_pb2.SourceRef]:
             url=item.url,
             tier=item.source.tier,
             language=item.language,
-            excerpt_or_full_text=item.body or item.title,
+            # Never substitute title for body — that made headline-only RSS
+            # look like a teaser and forced ~500 chars of rewrite water.
+            excerpt_or_full_text=item.body or "",
             is_full_text=item.is_full_text,
             source_name=item.source.name,
         )
@@ -310,6 +313,26 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
             trace_id = get_trace_id()
             sources = _build_source_refs(cluster)
             try:
+                body_chars = sum(
+                    len((ref.excerpt_or_full_text or "").strip()) for ref in sources
+                )
+                if is_unrewritable_source_body(body_chars):
+                    _quarantine_cluster(
+                        db,
+                        cluster.id,
+                        QuarantineReason.FACTUAL_VERIFICATION_FAILED,
+                        (
+                            f"source too thin for rewrite ({body_chars} body chars); "
+                            "headline-only / empty RSS — need article text"
+                        ),
+                    )
+                    db.commit()
+                    logger.info(
+                        "cluster %s quarantined: source_too_thin body_chars=%s",
+                        cluster.id,
+                        body_chars,
+                    )
+                    continue
                 near_dup = find_editorial_near_duplicate(db, cluster)
                 if near_dup is not None:
                     _quarantine_cluster(

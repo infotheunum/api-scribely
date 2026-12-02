@@ -78,9 +78,12 @@ VALID_RESULT = {
 @pytest.mark.parametrize(
     ("source_chars", "expected", "hard_min"),
     [
-        (200, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), SPARSE_BODY_MIN_CHARS),
+        # Sparse hard-min never exceeds usable source mass (no forced water).
+        (200, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), 200),
+        (400, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), 400),
         (799, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), SPARSE_BODY_MIN_CHARS),
-        (900, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
+        (999, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), SPARSE_BODY_MIN_CHARS),
+        (1000, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
         (2200, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
         (3000, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
         (5000, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
@@ -94,6 +97,13 @@ def test_body_length_profile_scales_with_source_volume(source_chars, expected, h
     assert profile.hard_min == hard_min
     assert profile.source_chars == source_chars
 
+
+def test_empty_body_is_unrewritable():
+    from common.rewrite_body_limits import is_unrewritable_source_body
+
+    assert is_unrewritable_source_body(0) is True
+    assert is_unrewritable_source_body(80) is True
+    assert is_unrewritable_source_body(280) is False
 
 def test_body_length_profile_incomplete_flag_forces_sparse_even_on_long_text():
     profile = _body_length_profile("x" * 3000, incomplete=True)

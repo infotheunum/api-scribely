@@ -208,6 +208,17 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
             )
 
             try:
+                from common.rewrite_body_limits import is_unrewritable_source_body
+
+                body_chars = sum(
+                    len((s.excerpt_or_full_text or "").strip())
+                    for s in request.context.sources
+                )
+                if is_unrewritable_source_body(body_chars):
+                    raise RuntimeError(
+                        f"source too thin for rewrite ({body_chars} body chars); "
+                        "headline-only / empty RSS — need article text"
+                    )
                 result, key_alias, model, token_usage, review_report = rewrite_cluster(
                     db,
                     settings,

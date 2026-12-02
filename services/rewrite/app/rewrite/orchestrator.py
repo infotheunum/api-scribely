@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from common.rewrite_body_limits import (
     BODY_TARGET_MAX,
     BODY_TARGET_MIN,
+    SPARSE_SOURCE_CHARS,
     SPARSE_TARGET_MAX,
     SPARSE_TARGET_MIN,
     body_min_chars_for_source,
@@ -139,11 +140,15 @@ def _body_length_profile(
     """
     source_chars = len(sources_text.strip())
     sparse = is_sparse_source(source_chars) or bool(incomplete)
-    hard_min = body_min_chars_for_source(0 if sparse else source_chars)
     if sparse:
+        # Keep real mass for the floor (incomplete long text → up to 500);
+        # never force hard-min above available characters.
+        sparse_mass = min(source_chars, SPARSE_SOURCE_CHARS - 1) if source_chars else 0
+        hard_min = body_min_chars_for_source(sparse_mass)
         return BodyLengthProfile(
             source_chars, SPARSE_TARGET_MIN, SPARSE_TARGET_MAX, hard_min
         )
+    hard_min = body_min_chars_for_source(source_chars)
     if source_chars <= 5000:
         return BodyLengthProfile(
             source_chars, BODY_TARGET_MIN, BODY_TARGET_MAX, hard_min
