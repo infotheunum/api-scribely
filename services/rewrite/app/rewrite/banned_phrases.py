@@ -78,18 +78,14 @@ DEFAULT_BANNED_PHRASES: list[dict[str, str]] = [
     {"phrase": "breakthroughs", "category": "bad_translation"},
     {"phrase": "В завершение", "category": "evaluation"},
     {"phrase": "В заключение", "category": "evaluation"},
-    {"phrase": "Обобщая", "category": "bureaucracy"},
-    {"phrase": "Данный фактор", "category": "bureaucracy"},
-    {"phrase": "Таким образом", "category": "bureaucracy"},
-    {"phrase": "В настоящее время", "category": "bureaucracy"},
     {"phrase": "тормознут", "category": "bad_translation"},
     {"phrase": "тормознута", "category": "bad_translation"},
     {"phrase": "тормознуто", "category": "bad_translation"},
-    # compact-prompt anti-filler (v42)
+    # compact-prompt anti-filler (v42) — soft connectives («таким образом»,
+    # «в рамках») are prompt-only; do not flag them as quality findings.
     {"phrase": "важно отметить", "category": "evaluation"},
     {"phrase": "стоит подчеркнуть", "category": "evaluation"},
     {"phrase": "данная разработка", "category": "evaluation"},
-    {"phrase": "в рамках", "category": "bureaucracy"},
     {"phrase": "подчеркивает значимость", "category": "evaluation"},
     {"phrase": "важный шаг", "category": "evaluation"},
 ]
