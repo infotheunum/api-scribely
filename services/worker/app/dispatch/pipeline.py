@@ -24,6 +24,7 @@ from scribely.rewrite.v1 import rewrite_pb2
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from worker_app.dispatch.draft_apply import apply_rewrite_content
+from worker_app.dispatch.editorial_near_dup import find_editorial_near_duplicate
 from worker_app.filter.queue import select_top_clusters
 from worker_app.settings import WorkerSettings
 
@@ -309,6 +310,25 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
             trace_id = get_trace_id()
             sources = _build_source_refs(cluster)
             try:
+                near_dup = find_editorial_near_duplicate(db, cluster)
+                if near_dup is not None:
+                    _quarantine_cluster(
+                        db,
+                        cluster.id,
+                        QuarantineReason.EDITORIAL_NEAR_DUPLICATE,
+                        (
+                            f"editorial near-dup of drafted cluster "
+                            f"{near_dup.peer_cluster_id} "
+                            f"(cosine={near_dup.score:.4f})"
+                        ),
+                    )
+                    db.commit()
+                    logger.info(
+                        "cluster %s quarantined: editorial_near_duplicate peer=%s",
+                        cluster.id,
+                        near_dup.peer_cluster_id,
+                    )
+                    continue
                 enrich_resp = stub.EnrichCluster(
                     rewrite_pb2.EnrichClusterRequest(
                         cluster_id=str(cluster.id), sources=sources, trace_id=trace_id
