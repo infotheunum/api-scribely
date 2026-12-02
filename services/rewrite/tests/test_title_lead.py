@@ -14,7 +14,7 @@ def test_title_exact_duplicate_of_lead_is_warning():
     assert any("совпадает" in f["message"] for f in result["findings"])
 
 
-def test_title_with_digit_lead_is_ok():
+def test_title_without_digit_lead_with_figure_is_ok():
     result = check_title_lead(
         title="Oura отложила IPO на Nasdaq",
         body=(
@@ -25,6 +25,16 @@ def test_title_with_digit_lead_is_ok():
     )
     assert result["findings"] == []
     assert result["status"] == "ok"
+
+
+def test_title_with_dollar_amount_warns():
+    result = check_title_lead(
+        title="Биткоин опустился ниже $60 000",
+        body="Цена биткоина упала ниже $60 000 на фоне предупреждений аналитиков.",
+        locale="ru",
+    )
+    assert result["status"] == "warning"
+    assert any(f.get("category") == "title_has_figure" for f in result["findings"])
 
 
 def test_title_fully_covered_by_lead_tokens_warns():

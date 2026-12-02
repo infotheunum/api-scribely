@@ -38,6 +38,32 @@ def test_seo_review_warns_for_length_without_blocking():
     assert any(issue["rule"] == "length" for issue in report["ru"]["issues"])
 
 
+def test_seo_review_allows_number_from_body_range():
+    """`$0,96` in SEO is grounded when body has `$0,94–0,96`."""
+    report = review_draft_seo(
+        title_ru="Фиксация прибыли по XRP достигла максимума",
+        body_ru=(
+            "1 декабря 2026 года цена токена оставалась в диапазоне около "
+            "$0,94–0,96, при этом краткосрочные держатели фиксировали прибыль."
+        ),
+        seo_title_ru="XRP: максимум фиксации прибыли за пять недель",
+        seo_description_ru=(
+            "XRP достиг пятинедельного максимума по прибыльным транзакциям "
+            "1 декабря 2026 года при цене около $0,96 на фоне оттока ETF."
+        ),
+        focus_keyphrase_ru="XRP фиксация",
+        title_en="",
+        body_en="",
+        seo_title_en="",
+        seo_description_en="",
+        focus_keyphrase_en="",
+    )
+    assert not any(
+        issue.get("rule") == "source-grounding" and "Число" in (issue.get("evidence") or "")
+        for issue in report["ru"]["issues"]
+    )
+
+
 def test_seo_review_warns_empty_og_and_bad_slug():
     report = review_draft_seo(
         title_ru="Биткоин обновил максимум на фоне притоков в ETF",
