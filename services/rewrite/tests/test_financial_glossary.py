@@ -4,7 +4,7 @@ from rewrite_app.rewrite.financial_glossary import (
     find_glossary_confusions,
     glossary_prompt_block,
 )
-from rewrite_app.rewrite.hedge_check import check_hedges
+from rewrite_app.rewrite.hedge_check import check_hedges, check_opinion_attribution
 from rewrite_app.rewrite.quote_check import check_impersonal_attribution, check_quotes
 
 
@@ -71,3 +71,44 @@ def test_glossary_prompt_block_lists_pairs():
     block = glossary_prompt_block()
     assert "custody ≠ AUM" in block
     assert "open interest ≠ оборот" in block
+    assert "revenue ≠ доходы" in block
+    assert "commitments ≠ долг" in block
+
+
+def test_glossary_revenue_not_dohody():
+    source = "Anthropic must double revenue every year for five years, Hanke said."
+    rewrite = "Anthropic необходимо ежегодно удваивать доходы в течение пяти лет."
+    result = find_glossary_confusions(source_text=source, rewrite_text=rewrite)
+    assert result["status"] == "critical"
+    assert any("revenue ≠ доходы" in f["message"] for f in result["findings"])
+
+
+def test_glossary_commitments_not_company_debt():
+    source = (
+        "Anthropic disclosed $900.9 billion of contractual commitments "
+        "tied to compute and infrastructure."
+    )
+    rewrite = "Долг компании Anthropic составляет $900,9 млрд."
+    result = find_glossary_confusions(source_text=source, rewrite_text=rewrite)
+    assert result["status"] == "critical"
+    assert any("commitments ≠ долг" in f["message"] for f in result["findings"])
+
+
+def test_opinion_bare_claim_needs_attribution():
+    source = "Economist Steve Hanke warns Anthropic faces huge trouble under this scenario."
+    rewrite = (
+        "Anthropic необходимо ежегодно удваивать выручку в течение пяти лет, "
+        "иначе отрасль столкнется с проблемами."
+    )
+    findings = check_opinion_attribution(source_text=source, rewrite_text=rewrite)
+    assert findings
+    assert findings[0]["category"] == "opinion_bare"
+
+
+def test_opinion_claim_ok_with_attribution():
+    source = "Economist Steve Hanke warns Anthropic faces huge trouble under this scenario."
+    rewrite = (
+        "По мнению экономиста Стива Ханке, Anthropic необходимо ежегодно "
+        "удваивать выручку в течение пяти лет."
+    )
+    assert check_opinion_attribution(source_text=source, rewrite_text=rewrite) == []

@@ -86,6 +86,46 @@ DEFAULT_GLOSSARY: list[dict[str, Any]] = [
             "атак было",
         ],
     },
+    {
+        # Editorial Dec 2026 (Hanke/Anthropic): revenue must stay «выручка».
+        "label": "revenue ≠ доходы",
+        "source_markers": [
+            "revenue",
+            "revenues",
+            "выручка",
+            "выручки",
+            "выручку",
+        ],
+        "confused_as": [
+            "доходы",
+            "доходов",
+            "доходам",
+            "income",
+            "earnings",
+        ],
+    },
+    {
+        # Contractual compute/lease commitments are not balance-sheet debt.
+        "label": "commitments ≠ долг",
+        "source_markers": [
+            "contractual commitment",
+            "contractual commitments",
+            "contractual obligation",
+            "contractual obligations",
+            "purchase commitment",
+            "контрактные обязательства",
+            "договорные обязательства",
+            "обязательства по контракт",
+        ],
+        "confused_as": [
+            "долг компании",
+            "задолженность компании",
+            "кредитная задолженность",
+            "долговая нагрузка компании",
+            "company debt",
+            "its debt",
+        ],
+    },
 ]
 
 
