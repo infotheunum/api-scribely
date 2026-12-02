@@ -1,4 +1,17 @@
-"""Deterministic filters 1–3: missing / invented / distorted facts."""
+"""Deterministic filters 1–3: missing / invented / distorted facts.
+
+Architecture (do not turn this into a growing word dump):
+
+- **Code owns algorithms**: number/date parsers, magnitude equivalence
+  (``$13B`` ↔ ``$13 млрд``, ``60 ألف`` ↔ ``60 000``), fuzzy name fold.
+- **Missing names = enrichment ``[who]`` only**, never Title-Case body noise
+  (``Music Business``, ``Higher Fed``). Collective roles (``Economists``)
+  are a closed linguistic class, not a per-draft allow-list.
+- **Do not critical-check what we cannot verify** (Arabic/CJK → RU translit).
+- **Ban/style phrase lists** live in ``banned_phrases.py`` / AppSetting —
+  not here. If a check needs endless new stop-words, the check is wrong:
+  generalize the matcher or drop the rule.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +28,8 @@ _NAME_FUZZY_TOKEN = 80
 _NAME_FUZZY_SHORT = 72  # Wood↔Vud, Su↔Su
 # Fluff rewrite: too few source anchors survive → critical even if some are warnings.
 _COVERAGE_FLOOR_PCT = 35
-_COVERAGE_MIN_ANCHORS = 3
+# With who-only name anchors, two money/name hits already detect fluff.
+_COVERAGE_MIN_ANCHORS = 2
 
 _CURRENCY = r"(?:\$|€|£|¥|USD|EUR|RUB|USDT)"
 # Spaced units (млн/billion/ألف) or attached finance shorthand ($13B, 60k, 450M).
@@ -105,7 +119,7 @@ _DATE_RE = re.compile(
 )
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
 
-# EN↔RU place/org aliases for invented-name false positives.
+# Stable EN↔RU place/org aliases (fixed set — not a growing FP dump).
 _PLACE_ALIASES: tuple[tuple[str, str], ...] = (
     ("middle east", "ближний восток"),
     ("central america", "центральной америки"),
@@ -114,11 +128,40 @@ _PLACE_ALIASES: tuple[tuple[str, str], ...] = (
     ("united states", "соединенные штаты"),
     ("wall street journal", "уолл-стрит джорнал"),
     ("european central bank", "европейский центральный банк"),
-    ("music business", "музыкальн"),
-    ("economists", "экономист"),
-    ("economist", "экономист"),
-    ("analysts", "аналитик"),
-    ("analyst", "аналитик"),
+)
+
+# Collective roles are never required person anchors (closed linguistic class).
+_GENERIC_ROLES = frozenset(
+    {
+        "economist",
+        "economists",
+        "analyst",
+        "analysts",
+        "expert",
+        "experts",
+        "official",
+        "officials",
+        "researcher",
+        "researchers",
+        "source",
+        "sources",
+        "observer",
+        "observers",
+        "authorities",
+        "regulators",
+        "traders",
+        "investors",
+        "экономист",
+        "экономисты",
+        "аналитик",
+        "аналитики",
+        "эксперт",
+        "эксперты",
+        "источник",
+        "источники",
+        "регулятор",
+        "регуляторы",
+    }
 )
 
 # Narrow direction inversions (same sentence / short window).
@@ -134,6 +177,7 @@ _NAME_EN_RE = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _NAME_RU_RE = re.compile(r"\b([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)+)\b")
 _WHO_FACT_RE = re.compile(r"^-\s*\[who\]\s*(.+)$", re.I | re.M)
 
+# Outlet / geography strings that Title-Case extractors misread as people.
 _STOP_NAMES = frozenset(
     {
         "The Block",
@@ -151,14 +195,6 @@ _STOP_NAMES = frozenset(
         "Why Did",
         "Months After",
         "Chief Commercial",
-        "Higher Fed",
-        "Economists",
-        "Economist",
-        "Analysts",
-        "Analyst",
-        "Experts",
-        "Officials",
-        "Researchers",
     }
 )
 
@@ -246,10 +282,6 @@ _NAME_STOP_TOKENS = frozenset(
         "lower",
         "rising",
         "falling",
-        "economists",
-        "economist",
-        "analysts",
-        "analyst",
     }
 )
 
@@ -440,13 +472,55 @@ def _looks_like_person_or_org(name: str) -> bool:
     return True
 
 
+def _who_head(raw: str) -> str:
+    """Keep «Дин Чин» from «Дин Чин, аналитик Bitunix»."""
+    head = (raw or "").split(",", 1)[0].strip()
+    head = re.split(r"\s+[—–-]\s+", head, maxsplit=1)[0].strip()
+    return _strip_noise(head)
+
+
+def _is_generic_role(name: str) -> bool:
+    tokens = [t for t in (name or "").casefold().split() if t]
+    if not tokens:
+        return True
+    if len(tokens) == 1:
+        return tokens[0] in _GENERIC_ROLES
+    return all(t in _GENERIC_ROLES or t in _NAME_STOP_TOKENS for t in tokens)
+
+
+def extract_required_who_names(facts_text: str = "") -> list[str]:
+    """Must-keep people/orgs: only enrichment ``[who]``, never Title-Case body noise.
+
+    Segment labels («Music Business») and collective roles («Economists») are
+    not required anchors — that stops the endless FP allow-list treadmill.
+    Non-Latin who (Arabic/CJK) cannot be verified against RU translit → skip.
+    """
+    names: list[str] = []
+    seen: set[str] = set()
+    for match in _WHO_FACT_RE.finditer(facts_text or ""):
+        head = _who_head(match.group(1))
+        if len(head) < 3 or head in _STOP_NAMES:
+            continue
+        if _is_generic_role(head) or _is_non_latin_script_name(head):
+            continue
+        key = head.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(head)
+    return names
+
+
 def extract_names(text: str, facts_text: str = "") -> list[str]:
+    """Allow-list names for invented checks (body Title-Case + who heads)."""
     names: list[str] = []
     seen: set[str] = set()
 
     def _add(name: str, *, from_who_fact: bool = False) -> None:
-        cleaned = _strip_noise(name)
+        cleaned = _who_head(name) if from_who_fact else _strip_noise(name)
         if len(cleaned) < 3 or cleaned in _STOP_NAMES:
+            return
+        if from_who_fact and (_is_generic_role(cleaned) or _is_non_latin_script_name(cleaned)):
             return
         if not from_who_fact and not _looks_like_person_or_org(cleaned):
             return
@@ -583,10 +657,9 @@ def name_covered_in_rewrite(name: str, rewrite_names: list[str], rewrite_text: s
     needle = name.casefold()
     if needle in rewrite_text.casefold():
         return True
-    folded_name = _fold_name(name)
     folded_rewrite = _fold_name(rewrite_text)
     for en, ru in _PLACE_ALIASES:
-        if folded_name == _fold_name(en) or needle == en or folded_name in _fold_name(en):
+        if needle == en or _fold_name(name) == _fold_name(en):
             if ru in rewrite_text.casefold() or _fold_name(ru) in folded_rewrite:
                 return True
     for other in rewrite_names:
@@ -815,10 +888,10 @@ def compare_facts(
     figure from every wire story in a ~2k rewrite.
     """
     required_corpus = (required_text or "").strip() or source_text
-    # Missing / distorted: only the reviewable critical set.
+    # Missing / distorted: numbers/dates from critical corpus; names only [who].
     req_numbers = extract_numbers(required_corpus)
     req_dates = extract_dates(required_corpus)
-    req_names = extract_names(required_corpus, facts_text)
+    req_names = extract_required_who_names(facts_text)
     # Invented: anything in the rewrite must appear somewhere in the sources.
     src_numbers = extract_numbers(source_text)
     rew_numbers = extract_numbers(rewrite_text)

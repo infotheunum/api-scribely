@@ -132,7 +132,12 @@ def test_filter_fluff_rewrite_low_entity_coverage():
         "Токенизация продолжает трансформировать традиционные финансовые системы, "
         "открывая новые возможности для участников рынка и меняя инфраструктуру."
     )
-    result = compare_facts(source_text=source, rewrite_text=rewrite)
+    facts = (
+        "- [who] Sam Altman\n"
+        "- [number] $82.8 million\n"
+        "- [number] 73%\n"
+    )
+    result = compare_facts(source_text=source, rewrite_text=rewrite, facts_text=facts)
     assert result["missing"]["status"] == "critical"
     assert result["missing"]["entity_coverage_pct"] < 35
     assert any(f.get("category") == "entity_coverage" for f in result["missing"]["findings"])
@@ -266,7 +271,8 @@ def test_filter_arabic_thousand_matches_ru_thousands():
     )
 
 
-def test_filter_music_business_alias_and_economists_stop():
+def test_filter_missing_names_only_from_who_not_body_noise():
+    """Title-Case segments / collective roles must not become critical missing."""
     avex = compare_facts(
         source_text=(
             "Merchandise revenue in Avex's Music Business segment jumped 65.7% YoY, "
@@ -276,9 +282,17 @@ def test_filter_music_business_alias_and_economists_stop():
             "Сегмент музыкального бизнеса Avex увеличил выручку от товаров на 65,7%. "
             "Сегмент Anime & Visual Content расширил доходы на 47,7%."
         ),
-        facts_text="- [what] Merchandise revenue in Avex's Music Business segment jumped 65.7% YoY",
+        facts_text=(
+            "- [who] Japan’s Avex\n"
+            "- [what] Merchandise revenue in Avex's Music Business segment jumped 65.7% YoY"
+        ),
     )
     assert not any("Music Business" in f["message"] for f in avex["missing"]["findings"])
+    # Who head «Japan's Avex» / Avex covered by rewrite token Avex.
+    assert not any(
+        "Avex" in f["message"] and "пропало имя" in f["message"]
+        for f in avex["missing"]["findings"]
+    )
 
     fed = compare_facts(
         source_text=(
