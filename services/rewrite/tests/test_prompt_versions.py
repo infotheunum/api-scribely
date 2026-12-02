@@ -12,6 +12,7 @@ from rewrite_app.prompt.style_guide import (
     V19_FACTUAL_COVERAGE_APPENDIX,
     V27_EDITORIAL_SESSION_APPENDIX,
     V28_TITLE_LEAD_APPENDIX,
+    V29_AUDIT_FIDELITY_APPENDIX,
 )
 from rewrite_app.prompt.versions import (
     PROMPT_V14_NOTES,
@@ -22,6 +23,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V19_NOTES,
     PROMPT_V27_NOTES,
     PROMPT_V28_NOTES,
+    PROMPT_V29_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -29,6 +31,7 @@ from rewrite_app.prompt.versions import (
     create_v19_from_active,
     create_v27_from_active,
     create_v28_from_active,
+    create_v29_from_active,
     get_active_prompt_version,
 )
 
@@ -227,3 +230,24 @@ def test_v28_candidate_extends_active_prompt_without_replacing_it(clean_db):
     assert candidate.template == f"working v27 rules\n\n{V28_TITLE_LEAD_APPENDIX}"
     assert "АНОНС ≠ ЛИД" in candidate.template
     assert clean_db.get(PromptVersion, active.id).status == PromptVersionStatus.ACTIVE
+
+
+def test_v29_candidate_extends_active_prompt_without_replacing_it(clean_db):
+    active = PromptVersion(
+        template="working v28 rules",
+        status=PromptVersionStatus.ACTIVE,
+        notes="v28",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v29_from_active(clean_db)
+
+    assert candidate.status == PromptVersionStatus.DRAFT
+    assert candidate.notes == PROMPT_V29_NOTES
+    assert candidate.template == f"working v28 rules\n\n{V29_AUDIT_FIDELITY_APPENDIX}"
+    assert "ЧИСЛО + ОПРЕДЕЛЕНИЕ" in candidate.template
+    assert "НЕПОЛНЫЙ ИСТОЧНИК" in candidate.template
+    assert clean_db.get(PromptVersion, active.id).status == PromptVersionStatus.ACTIVE
+    again = create_v29_from_active(clean_db)
+    assert again.id == candidate.id

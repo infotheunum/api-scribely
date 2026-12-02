@@ -111,16 +111,33 @@ def test_schema_rejects_body_below_hard_min():
         )
 
 
-def test_schema_never_accepts_context_floor_below_editorial_minimum():
-    body = "x" * 1500
+def test_schema_accepts_sparse_floor_from_orchestrator_context():
+    from common.rewrite_body_limits import SPARSE_BODY_MIN_CHARS
+
+    body = "x" * SPARSE_BODY_MIN_CHARS
     body = f"{body[:300]}\n\n{body[300:600]}\n\n{body[600:]}"
 
     result = RewriteResultSchema.model_validate(
         _base_payload(body_en=body, body_ru=body),
-        context={"locales": ["en", "ru"], "body_min_chars": 900},
+        context={"locales": ["en", "ru"], "body_min_chars": SPARSE_BODY_MIN_CHARS},
     )
 
-    assert len(result.body_ru) >= 1500
+    assert len(result.body_ru) >= SPARSE_BODY_MIN_CHARS
+    assert len(result.body_ru) < BODY_MIN_CHARS
+
+
+def test_schema_rejects_below_sparse_absolute_floor():
+    import pytest
+    from common.rewrite_body_limits import SPARSE_BODY_MIN_CHARS
+    from pydantic import ValidationError
+
+    short = "Lead.\n\nMiddle.\n\nClosing."
+    assert len(short) < SPARSE_BODY_MIN_CHARS
+    with pytest.raises(ValidationError, match="at least"):
+        RewriteResultSchema.model_validate(
+            _base_payload(body_en=short, body_ru=short),
+            context={"locales": ["en", "ru"], "body_min_chars": 100},
+        )
 
 
 def test_schema_normalizes_paired_russian_quotes_to_guillemets():
