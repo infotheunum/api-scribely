@@ -106,3 +106,4 @@ class QuarantineReason(enum.StrEnum):
     POLITICAL_CORE = "political_core"
     PROMOTIONAL_OR_PARTNER = "promotional_or_partner"
     FACTUAL_VERIFICATION_FAILED = "factual_verification_failed"
+    EDITORIAL_NEAR_DUPLICATE = "editorial_near_duplicate"
