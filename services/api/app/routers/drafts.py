@@ -358,11 +358,17 @@ def patch_draft(
             seo_title_en=draft.seo_title_en,
             seo_description_en=draft.seo_description_en,
             focus_keyphrase_en=draft.focus_keyphrase_en,
+            og_title_en=draft.og_title_en,
+            og_description_en=draft.og_description_en,
+            slug_en=draft.slug_en,
             title_ru=draft.title_ru,
             body_ru=draft.body_ru,
             seo_title_ru=draft.seo_title_ru,
             seo_description_ru=draft.seo_description_ru,
             focus_keyphrase_ru=draft.focus_keyphrase_ru,
+            og_title_ru=draft.og_title_ru,
+            og_description_ru=draft.og_description_ru,
+            slug_ru=draft.slug_ru,
         )
     draft.version += 1
     _audit(db, user, action="edit", draft_id=draft.id, details={"fields": list(changes)})

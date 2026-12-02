@@ -5,6 +5,7 @@ import re
 from common.rewrite_body_format import normalize_body_paragraphs, paragraph_count
 from common.rewrite_body_limits import BODY_MIN_CHARS, SPARSE_BODY_MIN_CHARS
 from common.rewrite_output_locales import DEFAULT_OUTPUT_LOCALES, locale_enabled
+from common.ru_money_typography import normalize_ru_money_typography
 from common.text_spaces import normalize_plain_spaces
 from pydantic import BaseModel, Field, ValidationInfo, model_validator
 
@@ -209,8 +210,12 @@ class RewriteResultSchema(BaseModel):
             "body_ru",
         )
         for field in fields:
-            setattr(self, field, _normalize_ru_quotes(getattr(self, field)))
-        self.title_ru_variants = [_normalize_ru_quotes(value) for value in self.title_ru_variants]
+            value = _normalize_ru_quotes(getattr(self, field))
+            setattr(self, field, normalize_ru_money_typography(value))
+        self.title_ru_variants = [
+            normalize_ru_money_typography(_normalize_ru_quotes(value))
+            for value in self.title_ru_variants
+        ]
         for field in (
             "seo_title",
             "seo_description",
@@ -218,8 +223,12 @@ class RewriteResultSchema(BaseModel):
             "og_description",
             "focus_keyphrase",
         ):
-            setattr(self.seo_ru, field, _normalize_ru_quotes(getattr(self.seo_ru, field)))
-        self.seo_ru.keywords = [_normalize_ru_quotes(value) for value in self.seo_ru.keywords]
+            value = _normalize_ru_quotes(getattr(self.seo_ru, field))
+            setattr(self.seo_ru, field, normalize_ru_money_typography(value))
+        self.seo_ru.keywords = [
+            normalize_ru_money_typography(_normalize_ru_quotes(value))
+            for value in self.seo_ru.keywords
+        ]
 
         public_text = " ".join(
             [getattr(self, field) for field in fields]

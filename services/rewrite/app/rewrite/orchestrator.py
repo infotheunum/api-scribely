@@ -383,11 +383,17 @@ def rewrite_cluster(
                 seo_title_en=result.seo_en.seo_title,
                 seo_description_en=result.seo_en.seo_description,
                 focus_keyphrase_en=result.seo_en.focus_keyphrase,
+                og_title_en=result.seo_en.og_title,
+                og_description_en=result.seo_en.og_description,
+                slug_en=result.seo_en.slug,
                 title_ru=result.title_ru,
                 body_ru=result.body_ru,
                 seo_title_ru=result.seo_ru.seo_title,
                 seo_description_ru=result.seo_ru.seo_description,
                 focus_keyphrase_ru=result.seo_ru.focus_keyphrase,
+                og_title_ru=result.seo_ru.og_title,
+                og_description_ru=result.seo_ru.og_description,
+                slug_ru=result.seo_ru.slug,
             )
             gate_strict = bool(get_setting(db, "quality_gate.enabled", False))
             # Always run deterministic filters 1–5 so editors see QA flags even

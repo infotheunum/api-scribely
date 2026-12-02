@@ -20,6 +20,7 @@ from rewrite_app.rewrite.review_report import (
     empty_filters,
     fact_checks_from_filters,
 )
+from rewrite_app.rewrite.structure_check import check_structure_pairs
 from rewrite_app.rewrite.title_lead import check_title_lead_pairs
 from rewrite_app.settings import RewriteSettings
 from sqlalchemy.orm import Session
@@ -35,7 +36,7 @@ def run_filters_1_5(
     glossary: list | None = None,
     title_body_pairs: list[tuple[str, str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Deterministic filters: facts / quotes / banned / glossary / hedges / title_lead."""
+    """Deterministic filters: facts / quotes / banned / glossary / hedges / title_lead / structure."""
     filters = empty_filters()
     fact_parts = compare_facts(
         source_text=source_text,
@@ -54,7 +55,14 @@ def run_filters_1_5(
     )
     filters["hedges"] = check_hedges(source_text=source_text, rewrite_text=rewrite_text)
     if title_body_pairs:
-        filters["title_lead"] = check_title_lead_pairs(title_body_pairs)
+        filters["title_lead"] = check_title_lead_pairs(
+            title_body_pairs,
+            source_text=source_text,
+            facts_text=facts_text,
+        )
+        filters["structure"] = check_structure_pairs(
+            [(locale, body) for locale, _title, body in title_body_pairs]
+        )
     return filters
 
 
