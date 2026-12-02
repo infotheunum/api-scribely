@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from common.sponsor_markers import find_sponsor_marker
 from common.token_usage import TokenUsage
 from rewrite_app.rewrite.openrouter_client import extract_json
 from rewrite_app.rewrite.rotation import AllKeysExhaustedError, call_with_rotation
@@ -81,7 +82,18 @@ def enrich_cluster(
                 advance=True,
             )
             data = extract_json(content)
-            return EnrichResultSchema.model_validate(data), key_alias, model, token_usage
+            result = EnrichResultSchema.model_validate(data)
+            # Deterministic override: LLM often misses page «Sponsored» badges
+            # that survive only as a compliance prefix in the source text.
+            marker = find_sponsor_marker(sources_text)
+            if marker and not result.promotional_or_partner:
+                result.promotional_or_partner = True
+                result.exclusion_evidence = (
+                    result.exclusion_evidence
+                    or f"sponsored/partner source marker «{marker}»"
+                )
+                logger.info("enrich forced promotional_or_partner from marker «%s»", marker)
+            return result, key_alias, model, token_usage
         except AllKeysExhaustedError:
             raise  # no point regenerating — no key can even be reached
         except (ValueError, KeyError) as exc:

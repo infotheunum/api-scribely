@@ -48,7 +48,7 @@ def _cluster(db, source, *, score=10.0) -> NewsCluster:
             external_id=f"item-{cluster.id}",
             url=f"https://example.com/{cluster.id}",
             title="Some headline",
-            body="Body text.",
+            body=("Article body with enough source mass for rewrite. " * 8).strip(),
             language="en",
             trace_id="t",
             cluster_id=cluster.id,
@@ -99,13 +99,21 @@ def _patched_stub(enrich_side_effect=None, rewrite_side_effect=None):
     return patch("worker_app.dispatch.pipeline.rewrite_stub", return_value=stub), stub
 
 
+def _no_sponsor_probe():
+    return patch("worker_app.dispatch.pipeline.probe_page_sponsor_marker", return_value=None)
+
+
 def test_dispatch_persists_draft_and_revision(clean_db):
     cluster = _cluster(clean_db, _source(clean_db))
     patcher, stub = _patched_stub(
         enrich_side_effect=lambda req, **kw: _fake_enrich_response(cluster.id),
         rewrite_side_effect=lambda req, **kw: _fake_rewrite_response(),
     )
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats == {"dispatched": 1, "failed": 0}
@@ -157,7 +165,11 @@ def test_dispatch_skips_clusters_that_already_have_a_draft(clean_db):
     patcher, stub = _patched_stub(
         enrich_side_effect=_enrich, rewrite_side_effect=lambda req, **kw: _fake_rewrite_response()
     )
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats["dispatched"] == 1
@@ -170,7 +182,11 @@ def test_dispatch_leaves_cluster_undrafted_on_rpc_failure(clean_db):
     error.code = lambda: grpc.StatusCode.UNAVAILABLE
     error.details = lambda: "all OpenRouter keys exhausted"
     patcher, stub = _patched_stub(enrich_side_effect=error)
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats == {"dispatched": 0, "failed": 1}
@@ -184,7 +200,11 @@ def test_dispatch_defers_cluster_after_second_rpc_failure(clean_db):
     error.details = lambda: "rewrite provider unavailable"
     patcher, stub = _patched_stub(enrich_side_effect=error)
 
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 1}
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 1}
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 0}
@@ -203,7 +223,11 @@ def test_dispatch_respects_batch_size_cap(clean_db):
         enrich_side_effect=lambda req, **kw: _fake_enrich_response(req.cluster_id),
         rewrite_side_effect=lambda req, **kw: _fake_rewrite_response(),
     )
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats["dispatched"] == DISPATCH_BATCH_SIZE
@@ -220,7 +244,11 @@ def test_dispatch_batch_size_honors_app_setting_override(clean_db):
         enrich_side_effect=lambda req, **kw: _fake_enrich_response(req.cluster_id),
         rewrite_side_effect=lambda req, **kw: _fake_rewrite_response(),
     )
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats["dispatched"] == 2
@@ -235,7 +263,11 @@ def test_dispatch_stops_after_daily_draft_cap(clean_db):
     clean_db.commit()
 
     patcher, stub = _patched_stub()
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats == {"dispatched": 0, "failed": 0}
@@ -251,7 +283,11 @@ def test_dispatch_stops_after_hourly_target(clean_db):
     clean_db.commit()
 
     patcher, stub = _patched_stub()
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         stats = run_dispatch_cycle(clean_db)
 
     assert stats == {"dispatched": 0, "failed": 0}
@@ -267,13 +303,19 @@ def test_dispatch_defers_short_rewrite_instead_of_permanently_blocking(clean_db)
         enrich_side_effect=lambda req, **kw: _fake_enrich_response(cluster.id),
         rewrite_side_effect=error,
     )
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 1}
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 1}
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 0}
 
     assert clean_db.get(AppSetting, "dispatch.short_rewrite_blocklist") is None
-    assert clean_db.get(AppSetting, FAILED_QUEUE_SETTING_KEY).value[str(cluster.id)]["failures"] == 2
+    assert (
+        clean_db.get(AppSetting, FAILED_QUEUE_SETTING_KEY).value[str(cluster.id)]["failures"] == 2
+    )
     assert stub.RewriteCluster.call_count == 2
 
 
@@ -290,10 +332,62 @@ def test_dispatch_quarantines_core_political_cluster_before_rewrite(clean_db):
         enrich_side_effect=_political_response,
         rewrite_side_effect=lambda _request, **_kwargs: _fake_rewrite_response(),
     )
-    with patcher, patch("worker_app.dispatch.pipeline.build_rewrite_channel"):
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        patch("worker_app.dispatch.pipeline.probe_page_sponsor_marker", return_value=None),
+    ):
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 0}
 
     quarantine = clean_db.query(ClusterQuarantine).one()
     assert quarantine.cluster_id == cluster.id
     assert quarantine.reason == QuarantineReason.POLITICAL_CORE
     stub.RewriteCluster.assert_not_called()
+
+
+def test_dispatch_quarantines_sponsored_body_marker_before_enrich(clean_db):
+    cluster = _cluster(clean_db, _source(clean_db))
+    item = clean_db.query(RawItem).filter_by(cluster_id=cluster.id).one()
+    item.body = "[COMPLIANCE: sponsored_or_partner — «Sponsored»]\n\n" + (
+        "Product launch details for corporate networks. " * 10
+    )
+    clean_db.commit()
+
+    patcher, stub = _patched_stub(
+        enrich_side_effect=lambda req, **kw: _fake_enrich_response(cluster.id),
+        rewrite_side_effect=lambda req, **kw: _fake_rewrite_response(),
+    )
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        _no_sponsor_probe(),
+    ):
+        assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 0}
+
+    quarantine = clean_db.query(ClusterQuarantine).one()
+    assert quarantine.reason == QuarantineReason.PROMOTIONAL_OR_PARTNER
+    assert "Sponsored" in quarantine.evidence
+    stub.EnrichCluster.assert_not_called()
+    stub.RewriteCluster.assert_not_called()
+
+
+def test_dispatch_quarantines_sponsored_page_probe_before_enrich(clean_db):
+    cluster = _cluster(clean_db, _source(clean_db))
+    patcher, stub = _patched_stub(
+        enrich_side_effect=lambda req, **kw: _fake_enrich_response(cluster.id),
+        rewrite_side_effect=lambda req, **kw: _fake_rewrite_response(),
+    )
+    with (
+        patcher,
+        patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
+        patch(
+            "worker_app.dispatch.pipeline.probe_page_sponsor_marker",
+            return_value="Sponsored",
+        ) as probe,
+    ):
+        assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 0}
+        probe.assert_called()
+
+    quarantine = clean_db.query(ClusterQuarantine).one()
+    assert quarantine.reason == QuarantineReason.PROMOTIONAL_OR_PARTNER
+    stub.EnrichCluster.assert_not_called()

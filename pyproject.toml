@@ -52,6 +52,7 @@ testpaths = [
     "services/api/tests",
     "services/worker/tests",
     "services/rewrite/tests",
+    "libs/common/tests",
     "tests/e2e",
 ]
 asyncio_mode = "auto"

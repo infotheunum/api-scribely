@@ -9,6 +9,12 @@ from urllib.parse import urlparse
 import httpx
 import trafilatura
 
+from common.sponsor_markers import (
+    find_sponsor_marker,
+    find_sponsor_marker_in_html,
+    with_sponsor_compliance_prefix,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; UNUMRewriterBot/0.1; +https://theunum.io)"
@@ -130,14 +136,31 @@ def fetch_article(
         logger.info("article body withheld for %s", url)
         return ArticleFetch(withheld=True)
 
+    # Page chrome («Sponsored» badge) often never reaches trafilatura output —
+    # keep a compliance prefix so dispatch/enrich can quarantine before rewrite.
+    # Do not use bare ``sponsored`` on full HTML: ad ``rel=sponsored`` is common.
+    html_sponsor = find_sponsor_marker_in_html(response.text)
+
     story = bloomberg_story_text(response.text)
     extracted = trafilatura.extract(response.text, url=url, favor_precision=True)
+    text: str | None
     if story and (not extracted or len(story) >= len(extracted)):
-        return ArticleFetch(text=story)
-    if not extracted:
+        text = story
+    elif extracted:
+        text = extracted
+    else:
         logger.warning("full-text extraction produced no content for %s", url)
+        text = None
+
+    body_sponsor = find_sponsor_marker(text)
+    evidence = html_sponsor or body_sponsor
+    if evidence:
+        logger.info("sponsored/partner marker «%s» on %s", evidence, url)
+        text = with_sponsor_compliance_prefix(text or "", evidence)
+        return ArticleFetch(text=text)
+    if text is None:
         return ArticleFetch()
-    return ArticleFetch(text=extracted)
+    return ArticleFetch(text=text)
 
 
 def fetch_full_text(
@@ -145,3 +168,23 @@ def fetch_full_text(
 ) -> str | None:
     """Article text, or None when the fetch failed or the body is withheld."""
     return fetch_article(url, user_agent=user_agent, timeout=timeout).text
+
+
+def probe_page_sponsor_marker(
+    url: str, *, user_agent: str | None = None, timeout: float = 10.0
+) -> str | None:
+    """Download page HTML and return a visible sponsor badge, if any.
+
+    Used at dispatch when the stored body was ingested before HTML badge
+    tagging (RSS-only) so sponsored pages still quarantine before rewrite.
+    """
+    if not url or is_video_page_url(url):
+        return None
+    headers = {"User-Agent": user_agent or DEFAULT_USER_AGENT}
+    try:
+        response = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        logger.warning("sponsor probe failed for %s", url, exc_info=True)
+        return None
+    return find_sponsor_marker_in_html(response.text)
