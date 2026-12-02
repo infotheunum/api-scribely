@@ -169,6 +169,38 @@ def test_filter_distorted_magnitude():
     assert result["distorted"]["status"] == "critical"
 
 
+def test_filter_day_of_month_not_distorted_to_aum():
+    """«December 1» day must not pair with «$1.07 billion» as magnitude FP."""
+    source = (
+        "Santiment reported on December 1, 2026 a five-week high. "
+        "Combined net assets stand near $1.07 billion."
+    )
+    rewrite = (
+        "1 декабря 2026 года Santiment отметила пятинедельный максимум. "
+        "Совокупные активы составили около $1,07 млрд."
+    )
+    result = compare_facts(source_text=source, rewrite_text=rewrite)
+    assert not any(
+        f["source_span"] == "1" and "$1" in (f.get("rewrite_span") or "")
+        for f in result["distorted"]["findings"]
+    )
+
+
+def test_filter_tweet_id_noise_not_distorted_to_price():
+    source = (
+        "Nearly three times more XRP moved in profit. "
+        "Support near $0.80 remains in focus. Ref 884580."
+    )
+    rewrite = (
+        "Почти втрое больше XRP перемещалось с прибылью. "
+        "Поддержка около $0,80 остаётся в фокусе."
+    )
+    result = compare_facts(source_text=source, rewrite_text=rewrite)
+    assert not any(
+        "884580" in (f.get("source_span") or "") for f in result["distorted"]["findings"]
+    )
+
+
 def test_filter_million_to_billion_magnitude():
     source = "Revenue reached $14.09 million last quarter."
     rewrite = "Выручка достигла $14,09 млрд в прошлом квартале."
