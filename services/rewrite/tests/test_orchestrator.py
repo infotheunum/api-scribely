@@ -198,15 +198,15 @@ def test_rewrite_cluster_includes_source_proportional_target(
         flags_text="flags",
     )
 
-    assert "цель 2500–3000" in seen["system_prompt"]
+    assert f"цель {BODY_TARGET_MIN}–{BODY_TARGET_MAX}" in seen["system_prompt"]
     assert "hard-min 1500" in seen["system_prompt"]
-    assert "около 3000 символов" in seen["system_prompt"]
+    assert "около 3000 символов" in seen["system_prompt"]  # source length hint
     assert "НЕОТМЕНИМАЯ ПРОВЕРКА ВЕРНОСТИ" in seen["system_prompt"]
     assert "ПУНКТУАЦИЯ" in seen["system_prompt"]
     assert "Никогда не приписывай дате отсутствующий в оригинале год" in seen["system_prompt"]
     assert "биткоин» и «эфир" in seen["system_prompt"]
     assert "«2 000»,\n  «10 000»" in seen["system_prompt"]
-    assert "цель 2500-3000" in seen["user_prompt"]
+    assert f"цель {BODY_TARGET_MIN}-{BODY_TARGET_MAX}" in seen["user_prompt"]
 
 
 @pytest.fixture

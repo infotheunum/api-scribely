@@ -3,6 +3,7 @@ from __future__ import annotations
 from db.enums import PromptVersionStatus
 from db.models import PromptVersion
 from rewrite_app.prompt.style_guide import (
+    COMPACT_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
     V15_FIDELITY_APPENDIX,
     V16_EDITORIAL_STYLE_APPENDIX,
@@ -73,6 +74,10 @@ PROMPT_V32_NOTES = (
     "v41 — domain terms on top of v40: PQ/PAI inversion ban, hash-sigs, "
     "ML-KEM≠ML-DSA, proposed≠approved, roadmap coverage (audit P3); "
     "seeded 2026-12-02"
+)
+PROMPT_V42_NOTES = (
+    "v42 — COMPACT rewrite contract (~4k): replace stacked 35k prompt; "
+    "facts-first, anti-filler, PQ/PAI + volume 1800–2300; seeded 2026-12-02"
 )
 
 
@@ -300,6 +305,28 @@ def create_v32_from_active(db: Session) -> PromptVersion:
         template=f"{active.template.rstrip()}\n\n{V32_DOMAIN_TERMS_APPENDIX}",
         status=PromptVersionStatus.DRAFT,
         notes=PROMPT_V32_NOTES,
+    )
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+def create_v42_compact_from_active(db: Session) -> PromptVersion:
+    """Seed a short rewrite contract as DRAFT (does NOT append to ACTIVE).
+
+    Replaces the piled 35k prompt with COMPACT_SYSTEM_PROMPT so the model
+    can actually follow the rules. ACTIVE stays unchanged until activate.
+    """
+    existing = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V42_NOTES))
+    if existing is not None:
+        return existing
+    # Touch ACTIVE so operators still confirm there is a live prompt.
+    get_active_prompt_version(db)
+    version = PromptVersion(
+        template=COMPACT_SYSTEM_PROMPT,
+        status=PromptVersionStatus.DRAFT,
+        notes=PROMPT_V42_NOTES,
     )
     db.add(version)
     db.commit()

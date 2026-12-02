@@ -13,8 +13,9 @@ to invent prose to hit BODY_MIN_CHARS (editorial audit Dec 2026).
 BODY_MIN_CHARS = 1500
 
 # Aspiration in prompts (models aim here; not a second hard gate).
-BODY_TARGET_MIN = 2500
-BODY_TARGET_MAX = 3000
+# Kept below the old 2500–3000 band so the model is not forced into filler.
+BODY_TARGET_MIN = 1800
+BODY_TARGET_MAX = 2300
 
 # Soft upper guidance in prompts only — over-length is NOT rejected.
 BODY_SOFT_MAX_CHARS = 4000
