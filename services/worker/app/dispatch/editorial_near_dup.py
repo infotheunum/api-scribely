@@ -20,7 +20,7 @@ THRESHOLD_KEY = "dispatch.editorial_near_dup_threshold"
 HOURS_KEY = "dispatch.editorial_near_dup_hours"
 
 DEFAULT_ENABLED = True
-DEFAULT_THRESHOLD = 0.92
+DEFAULT_THRESHOLD = 0.88
 DEFAULT_HOURS = 48
 
 
