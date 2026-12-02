@@ -4,6 +4,7 @@ from db.enums import PromptVersionStatus
 from db.models import PromptVersion
 from rewrite_app.prompt.seed import seed
 from rewrite_app.prompt.style_guide import (
+    COMPACT_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
     V15_FIDELITY_APPENDIX,
     V16_EDITORIAL_STYLE_APPENDIX,
@@ -30,6 +31,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V30_NOTES,
     PROMPT_V31_NOTES,
     PROMPT_V32_NOTES,
+    PROMPT_V42_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -41,6 +43,7 @@ from rewrite_app.prompt.versions import (
     create_v30_from_active,
     create_v31_from_active,
     create_v32_from_active,
+    create_v42_compact_from_active,
     get_active_prompt_version,
 )
 
@@ -328,4 +331,26 @@ def test_v32_candidate_extends_active_prompt_without_replacing_it(clean_db):
     assert "ML-KEM ≠ ML-DSA" in candidate.template
     assert clean_db.get(PromptVersion, active.id).status == PromptVersionStatus.ACTIVE
     again = create_v32_from_active(clean_db)
+    assert again.id == candidate.id
+
+
+def test_v42_compact_replaces_stack_without_touching_active(clean_db):
+    active = PromptVersion(
+        template="huge stacked prompt " * 200,
+        status=PromptVersionStatus.ACTIVE,
+        notes="v41",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v42_compact_from_active(clean_db)
+
+    assert candidate.status == PromptVersionStatus.DRAFT
+    assert candidate.notes == PROMPT_V42_NOTES
+    assert candidate.template == COMPACT_SYSTEM_PROMPT
+    assert len(candidate.template) < 6000
+    assert "Post-quantum / Post-AI" in candidate.template
+    assert "huge stacked prompt" not in candidate.template
+    assert clean_db.get(PromptVersion, active.id).status == PromptVersionStatus.ACTIVE
+    again = create_v42_compact_from_active(clean_db)
     assert again.id == candidate.id

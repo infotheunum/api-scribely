@@ -78,6 +78,13 @@ DEFAULT_BANNED_PHRASES: list[dict[str, str]] = [
     {"phrase": "breakthroughs", "category": "bad_translation"},
     {"phrase": "В завершение", "category": "evaluation"},
     {"phrase": "В заключение", "category": "evaluation"},
+    # compact-prompt anti-filler (v42)
+    {"phrase": "важно отметить", "category": "evaluation"},
+    {"phrase": "стоит подчеркнуть", "category": "evaluation"},
+    {"phrase": "данная разработка", "category": "evaluation"},
+    {"phrase": "в рамках", "category": "bureaucracy"},
+    {"phrase": "подчеркивает значимость", "category": "evaluation"},
+    {"phrase": "важный шаг", "category": "evaluation"},
 ]
 
 # Critical categories block advisory/strict gates; political stays warning.
