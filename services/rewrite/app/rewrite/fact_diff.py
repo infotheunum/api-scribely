@@ -18,10 +18,14 @@ _COVERAGE_FLOOR_PCT = 35
 _COVERAGE_MIN_ANCHORS = 3
 
 _CURRENCY = r"(?:\$|€|£|¥|USD|EUR|RUB|USDT)"
+# Spaced units (млн/billion/ألف) or attached finance shorthand ($13B, 60k, 450M).
 _SUFFIX = (
-    r"(?:\s*(?:млн|млрд|тыс\.?|"
+    r"(?:"
+    r"\s*(?:млн|млрд|тыс\.?|ألف|مليون|مليار|"
     r"миллион(?:а|ов)?|миллиард(?:а|ов)?|"
-    r"million|billion|thousand|k|m|bn|btc|eth|%|pct|процент(?:а|ов)?))"
+    r"million|billion|thousand|btc|eth|%|pct|процент(?:а|ов)?)"
+    r"|(?:[KMBkmb]|bn)\b"
+    r")"
 )
 _NUMBER_RE = re.compile(
     rf"(?i)(?<![A-Za-zА-Яа-я0-9])"
@@ -110,6 +114,11 @@ _PLACE_ALIASES: tuple[tuple[str, str], ...] = (
     ("united states", "соединенные штаты"),
     ("wall street journal", "уолл-стрит джорнал"),
     ("european central bank", "европейский центральный банк"),
+    ("music business", "музыкальн"),
+    ("economists", "экономист"),
+    ("economist", "экономист"),
+    ("analysts", "аналитик"),
+    ("analyst", "аналитик"),
 )
 
 # Narrow direction inversions (same sentence / short window).
@@ -142,6 +151,14 @@ _STOP_NAMES = frozenset(
         "Why Did",
         "Months After",
         "Chief Commercial",
+        "Higher Fed",
+        "Economists",
+        "Economist",
+        "Analysts",
+        "Analyst",
+        "Experts",
+        "Officials",
+        "Researchers",
     }
 )
 
@@ -225,6 +242,14 @@ _NAME_STOP_TOKENS = frozenset(
         "capital",
         "капитала",
         "капитал",
+        "higher",
+        "lower",
+        "rising",
+        "falling",
+        "economists",
+        "economist",
+        "analysts",
+        "analyst",
     }
 )
 
@@ -268,14 +293,16 @@ def _parse_number(raw: str) -> _NumberHit | None:
     lower = token.lower()
     kind = "plain"
     if re.search(
-        r"[\$€£¥]|usd|eur|rub|usdt|млн|млрд|миллион|миллиард|million|billion", lower
+        r"[\$€£¥]|usd|eur|rub|usdt|млн|млрд|миллион|миллиард|million|billion|"
+        r"ألف|مليون|مليار",
+        lower,
     ):
         kind = "money"
     if re.search(r"\bbtc\b|\beth\b", lower):
         kind = "crypto"
     if "%" in token or "pct" in lower or "процент" in lower:
         kind = "percent"
-    # Attached $60k / 80k without currency still counts as money shorthand.
+    # Attached $60k / 80k / $13B without currency still counts as money shorthand.
     if kind == "plain" and re.search(r"(?i)\d\s*[kmb]\b", lower):
         kind = "money"
 
@@ -284,20 +311,21 @@ def _parse_number(raw: str) -> _NumberHit | None:
         return None
 
     multiplier = 1.0
-    # Match both "60k" / "$80k" (attached) and "60 k" / "60 thousand".
-    if re.search(r"млрд|миллиард|billion|(?<![a-z])bn\b", lower):
+    # Match "60k"/"$13B" (attached), "60 thousand", and Arabic ألف/مليون/مليار.
+    if re.search(r"млрд|миллиард|billion|مليار|(?<![a-z])bn\b|(?<=\d)b\b", lower):
         multiplier = 1_000_000_000
-    elif re.search(r"млн|миллион|million|(?<![a-z])m\b", lower) and not re.search(
+    elif re.search(r"млн|миллион|million|مليون|(?<![a-z])m\b|(?<=\d)m\b", lower) and not re.search(
         r"\bbtc\b|\beth\b", lower
     ):
         multiplier = 1_000_000
-    elif re.search(r"тыс|thousand|(?<![a-z])k\b", lower):
+    elif re.search(r"тыс|thousand|ألف|(?<![a-z])k\b|(?<=\d)k\b", lower):
         multiplier = 1_000
 
     core = re.sub(r"(?i)^(?:\$|€|£|¥|usd|eur|rub|usdt)\s*", "", token)
     core = re.sub(
-        r"(?i)\s*(?:млн|млрд|тыс\.?|миллион(?:а|ов)?|миллиард(?:а|ов)?|"
-        r"million|billion|thousand|k|m|bn|btc|eth|%|pct|"
+        r"(?i)\s*(?:млн|млрд|тыс\.?|ألف|مليون|مليار|"
+        r"миллион(?:а|ов)?|миллиард(?:а|ов)?|"
+        r"million|billion|thousand|[kmb]|bn|btc|eth|%|pct|"
         r"процент(?:а|ов)?)\s*$",
         "",
         core,
@@ -549,9 +577,18 @@ def name_covered_in_rewrite(name: str, rewrite_names: list[str], rewrite_text: s
     """Missing-name check with exact, in-text, and fuzzy translit match."""
     if not name:
         return True
+    # Non-Latin source names (Arabic who-facts) cannot block a RU rewrite.
+    if _is_non_latin_script_name(name):
+        return True
     needle = name.casefold()
     if needle in rewrite_text.casefold():
         return True
+    folded_name = _fold_name(name)
+    folded_rewrite = _fold_name(rewrite_text)
+    for en, ru in _PLACE_ALIASES:
+        if folded_name == _fold_name(en) or needle == en or folded_name in _fold_name(en):
+            if ru in rewrite_text.casefold() or _fold_name(ru) in folded_rewrite:
+                return True
     for other in rewrite_names:
         if names_fuzzy_match(name, other):
             return True
@@ -566,7 +603,7 @@ def name_covered_in_rewrite(name: str, rewrite_names: list[str], rewrite_text: s
             if other_tokens and _token_fuzzy_ok(folded_last, other_tokens[-1]):
                 return True
         # Folded last name may appear as Latin in a RU rewrite body.
-        if folded_last and folded_last in _fold_name(rewrite_text):
+        if folded_last and folded_last in folded_rewrite:
             return True
     return False
 
@@ -612,10 +649,36 @@ def _has_magnitude_suffix(raw: str) -> bool:
     return bool(
         re.search(
             r"(?i)(?:млн|млрд|миллион|миллиард|million|billion|thousand|"
-            r"(?<![a-z])(?:k|m|bn)\b)",
+            r"ألف|مليون|مليار|(?<![a-z])(?:k|m|bn)\b|(?<=\d)[kmb]\b)",
             raw or "",
         )
     )
+
+
+def _is_non_latin_script_name(name: str) -> bool:
+    """Arabic/CJK/etc. names cannot be verified against RU/EN transliteration."""
+    letters = [c for c in (name or "") if c.isalpha()]
+    if not letters:
+        return False
+    latin_or_cyr = sum(
+        1
+        for c in letters
+        if ("a" <= c.lower() <= "z") or ("\u0400" <= c <= "\u04FF")
+    )
+    return latin_or_cyr / len(letters) < 0.5
+
+
+def _source_is_mostly_non_latin(text: str) -> bool:
+    """True when the wire story is Arabic/CJK — RU names are transliterations."""
+    letters = [c for c in (text or "") if c.isalpha()]
+    if len(letters) < 40:
+        return False
+    latin_or_cyr = sum(
+        1
+        for c in letters
+        if ("a" <= c.lower() <= "z") or ("\u0400" <= c <= "\u04FF")
+    )
+    return latin_or_cyr / len(letters) < 0.35
 
 
 def _same_significant_digits(a: float, b: float) -> bool:
@@ -668,9 +731,15 @@ def _numbers_match(a: _NumberHit, b: _NumberHit) -> bool:
         return True
     # Truncated money only: "$236.8 million" ↔ "$236,8" (no suffix on rewrite).
     # Do NOT treat "$85 000" ↔ "$85 000 000" as a match — that is magnitude distortion.
+    # Integer "$13" must not claim "$13 млрд" (that used to eat the real $13B hit).
     hi, lo = (a, b) if a.value > b.value else (b, a)
     if hi.kind == "money" and lo.kind in {"money", "plain"}:
         if _has_magnitude_suffix(hi.raw) and not _has_magnitude_suffix(lo.raw):
+            lo_truncated = bool(re.search(r"[.,]\d", lo.raw)) or (
+                abs(lo.value - round(lo.value)) > 1e-9
+            )
+            if not lo_truncated:
+                return False
             for scale in (1_000.0, 1_000_000.0, 1_000_000_000.0):
                 if abs(hi.value - lo.value * scale) <= max(1e-6 * hi.value, 1e-3):
                     return True
@@ -980,8 +1049,12 @@ def compare_facts(
             )
         )
 
+    source_non_latin = _source_is_mostly_non_latin(source_text)
     for name in rew_names:
         if name_supported_by_source(name, src_names, source_text):
+            continue
+        # Arabic/CJK wires: RU person names are expected transliterations.
+        if source_non_latin:
             continue
         # Bilingual rewrites often transliterate EN orgs into RU (and vice versa);
         # treat unmatched names as editorial warnings, not dead-letter blockers.
