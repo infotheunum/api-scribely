@@ -3,15 +3,25 @@ from __future__ import annotations
 import json
 
 import pytest
+from common.rewrite_body_limits import (
+    BODY_MIN_CHARS,
+    BODY_SOFT_MAX_CHARS,
+    BODY_TARGET_MAX,
+    BODY_TARGET_MIN,
+    SPARSE_BODY_MIN_CHARS,
+    SPARSE_TARGET_MAX,
+    SPARSE_TARGET_MIN,
+)
 from common.rewrite_output_locales import set_output_locales
 from common.token_usage import TokenUsage
 from db.enums import PromptVersionStatus
 from db.models import PromptVersion
-from rewrite_app.prompt.style_guide import BODY_SOFT_MAX_CHARS
 from rewrite_app.rewrite.orchestrator import (
+    CRITICAL_FACTS_BLOCK_KEY,
     _body_length_profile,
     _quality_required_facts,
     rewrite_cluster,
+    source_looks_incomplete,
 )
 from rewrite_app.settings import RewriteSettings
 
@@ -68,11 +78,13 @@ VALID_RESULT = {
 @pytest.mark.parametrize(
     ("source_chars", "expected", "hard_min"),
     [
-        (900, (2500, 3000), 1500),
-        (2200, (2500, 3000), 1500),
-        (3000, (2500, 3000), 1500),
-        (5000, (2500, 3000), 1500),
-        (5001, (2500, BODY_SOFT_MAX_CHARS), 1500),
+        (200, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), SPARSE_BODY_MIN_CHARS),
+        (799, (SPARSE_TARGET_MIN, SPARSE_TARGET_MAX), SPARSE_BODY_MIN_CHARS),
+        (900, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
+        (2200, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
+        (3000, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
+        (5000, (BODY_TARGET_MIN, BODY_TARGET_MAX), BODY_MIN_CHARS),
+        (5001, (BODY_TARGET_MIN, BODY_SOFT_MAX_CHARS), BODY_MIN_CHARS),
     ],
 )
 def test_body_length_profile_scales_with_source_volume(source_chars, expected, hard_min):
@@ -81,6 +93,31 @@ def test_body_length_profile_scales_with_source_volume(source_chars, expected, h
     assert (profile.target_min, profile.target_max) == expected
     assert profile.hard_min == hard_min
     assert profile.source_chars == source_chars
+
+
+def test_body_length_profile_incomplete_flag_forces_sparse_even_on_long_text():
+    profile = _body_length_profile("x" * 3000, incomplete=True)
+    assert profile.hard_min == SPARSE_BODY_MIN_CHARS
+    assert (profile.target_min, profile.target_max) == (
+        SPARSE_TARGET_MIN,
+        SPARSE_TARGET_MAX,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Headline only " + "x" * 50,
+        "Intro teaser. Read the full story on our site.",
+        "Краткий лид. Читать далее на сайте издания.",
+    ],
+)
+def test_source_looks_incomplete(text):
+    assert source_looks_incomplete(text) is True
+
+
+def test_source_looks_complete_for_full_article():
+    assert source_looks_incomplete("x" * 2000) is False
 
 
 def test_quality_required_facts_keeps_critical_kinds_within_review_budget():
@@ -137,6 +174,7 @@ def test_rewrite_cluster_includes_source_proportional_target(
     clean_db, prompt_version, monkeypatch
 ):
     seen: dict = {}
+    _disable_critical_facts_block(clean_db)
 
     def _fake(*_args, **kwargs):
         seen.update(kwargs)
@@ -185,14 +223,23 @@ def _enable_both_locales(clean_db) -> None:
     clean_db.commit()
 
 
+def _disable_critical_facts_block(clean_db) -> None:
+    """Happy-path fixtures use VALID_RESULT which is not fact-aligned."""
+    from db.app_settings import set_setting
+
+    set_setting(clean_db, CRITICAL_FACTS_BLOCK_KEY, False)
+    clean_db.commit()
+
+
 def test_rewrite_cluster_advisory_review_without_hard_gate(
     clean_db, prompt_version, monkeypatch
 ):
-    """With quality_gate.enabled=false still attach filters/summary, never dead-letter."""
+    """Both gates off: attach filters/summary, never dead-letter."""
     from db.app_settings import set_setting
 
     _enable_both_locales(clean_db)
     set_setting(clean_db, "quality_gate.enabled", False)
+    set_setting(clean_db, CRITICAL_FACTS_BLOCK_KEY, False)
     clean_db.commit()
 
     monkeypatch.setattr(
@@ -214,20 +261,100 @@ def test_rewrite_cluster_advisory_review_without_hard_gate(
         prompt_version,
         sources_text=(
             "Fund bought 950 BTC at $79 670. CEO Jane Smith said the deal closed."
+            + (" context." * 200)
         ),
         facts_text="- [number] $79 670\n- [number] 950 BTC\n- [who] Jane Smith",
         flags_text="flags",
     )
 
     assert report.get("quality_gate_mode") == "advisory"
+    assert report.get("source_incomplete") is False
     assert "summary" in report
     assert "filters" in report
     # Missing money figure is critical in filters but must not raise in advisory.
     assert report["summary"]["verdict"] in {"blocked", "needs_attention", "publishable"}
 
 
+def test_rewrite_cluster_critical_facts_block_rejects_missing_numbers(
+    clean_db, prompt_version, monkeypatch
+):
+    """Default critical_facts_block: filters 1–5 critical → regenerate/fail."""
+    from db.app_settings import set_setting
+
+    _enable_both_locales(clean_db)
+    set_setting(clean_db, "quality_gate.enabled", False)
+    # Leave critical_facts_block at default True (or set explicitly).
+    set_setting(clean_db, CRITICAL_FACTS_BLOCK_KEY, True)
+    clean_db.commit()
+
+    monkeypatch.setattr(
+        "rewrite_app.rewrite.orchestrator.call_with_rotation",
+        lambda *a, **kw: (json.dumps(VALID_RESULT), "openai", "gpt-4o-mini", _USAGE),
+    )
+    monkeypatch.setattr(
+        "rewrite_app.rewrite.orchestrator.site_category_prompt_block",
+        lambda db: "",
+    )
+    monkeypatch.setattr(
+        "common.site_categories.resolve_site_category_slug",
+        lambda slug, **kw: slug or "world",
+    )
+
+    with pytest.raises(RuntimeError, match="failed after"):
+        rewrite_cluster(
+            clean_db,
+            RewriteSettings(),
+            prompt_version,
+            sources_text=(
+                "Fund bought 950 BTC at $79 670. CEO Jane Smith said the deal closed."
+                + (" context." * 200)
+            ),
+            facts_text="- [number] $79 670\n- [number] 950 BTC\n- [who] Jane Smith",
+            flags_text="flags",
+        )
+
+
+def test_rewrite_cluster_sparse_source_uses_reduced_target(
+    clean_db, prompt_version, monkeypatch
+):
+    seen: dict = {}
+
+    def _fake(*_args, **kwargs):
+        seen.update(kwargs)
+        return json.dumps(VALID_RESULT), "openai", "gpt-4o-mini", _USAGE
+
+    monkeypatch.setattr("rewrite_app.rewrite.orchestrator.call_with_rotation", _fake)
+    monkeypatch.setattr(
+        "rewrite_app.rewrite.orchestrator.site_category_prompt_block", lambda db: ""
+    )
+    monkeypatch.setattr(
+        "common.site_categories.resolve_site_category_slug",
+        lambda slug, **kw: slug or "world",
+    )
+    from db.app_settings import set_setting
+
+    _enable_both_locales(clean_db)
+    set_setting(clean_db, CRITICAL_FACTS_BLOCK_KEY, False)
+    clean_db.commit()
+
+    _result, *_rest, report = rewrite_cluster(
+        clean_db,
+        RewriteSettings(),
+        prompt_version,
+        sources_text="BlackRock ETF. Read the full story.",
+        facts_text="- [who] BlackRock",
+        flags_text="flags",
+    )
+
+    assert f"цель {SPARSE_TARGET_MIN}–{SPARSE_TARGET_MAX}" in seen["system_prompt"]
+    assert f"hard-min {SPARSE_BODY_MIN_CHARS}" in seen["system_prompt"]
+    assert report.get("source_incomplete") is True
+    assert "source_incomplete=true" in seen["user_prompt"]
+
+
 def test_rewrite_cluster_parses_valid_response(clean_db, prompt_version, monkeypatch):
     _enable_both_locales(clean_db)
+    _disable_critical_facts_block(clean_db)
     seen: dict = {}
 
     def _fake(*a, **kw):
@@ -267,6 +394,7 @@ def test_rewrite_cluster_parses_valid_response(clean_db, prompt_version, monkeyp
 def test_rewrite_cluster_ru_only_clears_en(clean_db, prompt_version, monkeypatch):
     set_output_locales(clean_db, ["ru"])
     clean_db.commit()
+    _disable_critical_facts_block(clean_db)
     monkeypatch.setattr(
         "rewrite_app.rewrite.orchestrator.call_with_rotation",
         lambda *a, **kw: (json.dumps(VALID_RESULT), "key_1", "openai/gpt-oss-20b:free", _USAGE),
@@ -296,6 +424,7 @@ def test_rewrite_cluster_ru_only_clears_en(clean_db, prompt_version, monkeypatch
 def test_rewrite_cluster_accepts_body_over_soft_max(clean_db, prompt_version, monkeypatch):
     """Bodies longer than soft aspiration (~3000) must not be regenerated."""
     _enable_both_locales(clean_db)
+    _disable_critical_facts_block(clean_db)
     long_ok = dict(VALID_RESULT, body_en="x" * (BODY_SOFT_MAX_CHARS + 500))
     monkeypatch.setattr(
         "rewrite_app.rewrite.orchestrator.call_with_rotation",
@@ -322,6 +451,7 @@ def test_rewrite_cluster_accepts_body_over_soft_max(clean_db, prompt_version, mo
 
 def test_rewrite_cluster_rejects_too_short_body(clean_db, prompt_version, monkeypatch):
     _enable_both_locales(clean_db)
+    _disable_critical_facts_block(clean_db)
     bad = dict(VALID_RESULT, body_en="too short")
     monkeypatch.setattr(
         "rewrite_app.rewrite.orchestrator.call_with_rotation",
@@ -352,6 +482,7 @@ def test_rewrite_cluster_edits_short_draft_with_previous_json(
     from common.llm_providers import set_enabled_providers
 
     _enable_both_locales(clean_db)
+    _disable_critical_facts_block(clean_db)
     set_enabled_providers(clean_db, ["openai", "anthropic"])
     clean_db.commit()
     short = dict(

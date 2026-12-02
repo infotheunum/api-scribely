@@ -11,6 +11,21 @@ EXPECTED_PARAGRAPH_COUNT = 3
 
 _PARA_BREAK = re.compile(r"\n\s*\n+")
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+# Export / prompt convention: a block that is only "## Heading" becomes <h2>.
+_MARKDOWN_H2 = re.compile(r"^##\s+(.+?)\s*$")
+
+
+def is_markdown_h2(block: str) -> bool:
+    text = (block or "").strip()
+    return bool(text) and "\n" not in text and bool(_MARKDOWN_H2.match(text))
+
+
+def markdown_h2_text(block: str) -> str | None:
+    text = (block or "").strip()
+    if not text or "\n" in text:
+        return None
+    match = _MARKDOWN_H2.match(text)
+    return match.group(1).strip() if match else None
 
 
 def split_paragraphs(text: str) -> list[str]:
@@ -123,10 +138,28 @@ def normalize_body_paragraphs(text: str, *, expected: int | None = EXPECTED_PARA
 
 
 def body_to_html(text: str) -> str:
-    """Render normalized paragraphs as simple HTML for CMS import."""
+    """Render body blocks as CMS HTML: paragraphs and optional ``##`` headings.
+
+    Plain-text convention (prompt / structure filter): a block that is only
+    ``## Heading`` maps to ``<h2>…</h2>``. Everything else stays ``<p>…</p>``.
+    Content is HTML-escaped; no other Markdown is interpreted.
+    """
     paragraphs = split_paragraphs(normalize_body_paragraphs(text, expected=None))
-    return "".join(f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs)
+    parts: list[str] = []
+    for paragraph in paragraphs:
+        heading = markdown_h2_text(paragraph)
+        if heading is not None:
+            parts.append(f"<h2>{html.escape(heading)}</h2>")
+        else:
+            parts.append(f"<p>{html.escape(paragraph)}</p>")
+    return "".join(parts)
 
 
 def paragraph_count(text: str) -> int:
-    return len(split_paragraphs(normalize_body_paragraphs(text)))
+    """Count content paragraphs; ``##`` heading blocks do not consume a slot.
+
+    Does not re-coerce to EXPECTED_PARAGRAPH_COUNT — callers that need a fixed
+    shape should call ``normalize_body_paragraphs`` first.
+    """
+    blocks = split_paragraphs(normalize_body_paragraphs(text, expected=None))
+    return len([block for block in blocks if not is_markdown_h2(block)])

@@ -575,8 +575,11 @@ default_freshness=today&default_max_age_hours=&default_limit=100
 
 **Формат текста:**
 
-- `body_en` / `body_ru` — plain text, **3 абзаца**, `\n\n`
-- `body_en_html` / `body_ru_html` — `<p>…</p>` × 3
+- `body_en` / `body_ru` — plain text, абзацы через `\n\n`; опционально блок
+  `## Подзаголовок` между абзацами (одна строка, без другого текста в блоке)
+- `body_en_html` / `body_ru_html` — HTML для CMS: `<p>…</p>` и при наличии
+  markdown-H2 → `<h2>…</h2>` (экранирование включено; другой Markdown не
+  интерпретируется)
 - Отдельных полей «только EN» / «только RU» в API нет — обе локали в одном item
 
 **Даты item:**
@@ -804,9 +807,11 @@ GET /integrations/theunum/v1/drafts?consumed=false&limit=100&cursor=<uuid>
 
 **Формат текста:**
 
-- `body_en` / `body_ru` — plain text, **3 абзаца**, разделитель `\n\n` (нормализуется на export).
-- `body_en_html` / `body_ru_html` — готовый HTML для CMS: `<p>…</p><p>…</p><p>…</p>` (экранирование включено).
-- Markdown, TipTap JSON и inline-HTML в `body_*` **не** используются.
+- `body_en` / `body_ru` — plain text, абзацы через `\n\n`; опционально
+  `## Подзаголовок` отдельным блоком между абзацами.
+- `body_en_html` / `body_ru_html` — готовый HTML для CMS: `<p>…</p>` и
+  `<h2>…</h2>` из строк `## …` (экранирование включено).
+- Другой Markdown, TipTap JSON и inline-HTML в `body_*` **не** используются.
 | SEO EN | `seo_title_en`, `seo_description_en`, `slug_en`, `keywords_en`, `og_*`, `focus_keyphrase_en` |
 | SEO RU | `seo_title_ru`, `seo_description_ru`, `slug_ru`, `keywords_ru`, … |
 | Качество | `compliance_notes`, `sensitive_hold`, `fact_conflict`, `similarity_score`, флаги sponsor/press_release/disclaimer |

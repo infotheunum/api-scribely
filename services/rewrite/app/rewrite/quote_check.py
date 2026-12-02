@@ -43,6 +43,19 @@ _LATIN_RE = re.compile(r"[A-Za-z]")
 _FUZZY_DISTORTED = 0.72
 _FUZZY_OK = 0.92
 
+# F07/F08: anonymous experts / market voices not grounded in the source.
+_IMPERSONAL_RE = re.compile(
+    r"(?iu)("
+    r"эксперты\s+(?:считают|отмечают|ожидают|полагают|говорят|утверждают)|"
+    r"участники\s+рынка\s+(?:считают|отмечают|ожидают|полагают|говорят)|"
+    r"аналитики\s+(?:считают|отмечают|ожидают|полагают|говорят)|"
+    r"observers\s+say|"
+    r"analysts\s+(?:say|note|expect|believe|argue)|"
+    r"market\s+participants\s+(?:say|note|expect|believe)|"
+    r"experts\s+(?:say|note|expect|believe|argue)"
+    r")"
+)
+
 
 @dataclass(frozen=True)
 class QuoteHit:
@@ -147,8 +160,43 @@ def _title_inflation(source_text: str, rewrite_text: str, quote: QuoteHit) -> st
     return None
 
 
+def check_impersonal_attribution(*, source_text: str, rewrite_text: str) -> list[dict]:
+    """Critical when rewrite invents anonymous expert/market claims."""
+    findings: list[dict] = []
+    source = source_text or ""
+    source_cf = source.casefold()
+    # If the source already uses impersonal voice, do not double-flag style.
+    source_has_impersonal = bool(_IMPERSONAL_RE.search(source))
+    spans = quote_spans(rewrite_text)
+    seen: set[str] = set()
+    for match in _IMPERSONAL_RE.finditer(rewrite_text or ""):
+        if any(a <= match.start() < b for a, b in spans):
+            continue
+        phrase = match.group(0)
+        if phrase.casefold() in source_cf or source_has_impersonal:
+            continue
+        key = phrase.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        findings.append(
+            finding(
+                severity="critical",
+                message=f"безличная атрибуция без источника: «{phrase}»",
+                rewrite_span=phrase,
+                category="impersonal_attribution",
+            )
+        )
+    return findings
+
+
 def check_quotes(*, source_text: str, rewrite_text: str) -> dict:
     findings: list[dict] = []
+    findings.extend(
+        check_impersonal_attribution(
+            source_text=source_text, rewrite_text=rewrite_text
+        )
+    )
     for quote in extract_quotes(rewrite_text):
         bilingual = _is_bilingual_quote(quote.text, source_text)
         ratio = _best_ratio(quote.text, source_text)

@@ -12,6 +12,7 @@ import pytest  # noqa: E402
 from db.models import (  # noqa: E402
     AppSetting,
     ClusterContext,
+    ClusterQuarantine,
     Draft,
     DraftExportLog,
     DraftRevision,
@@ -41,6 +42,7 @@ def _wipe(session):
     session.execute(delete(DraftRevision))
     session.execute(delete(DraftExportLog))
     session.execute(delete(Draft))
+    session.execute(delete(ClusterQuarantine))
     session.execute(delete(ClusterContext))
     session.execute(delete(RawItem))
     session.execute(delete(Source))

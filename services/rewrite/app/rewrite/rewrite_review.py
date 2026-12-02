@@ -6,6 +6,11 @@ from typing import Any
 
 from rewrite_app.rewrite.banned_phrases import find_banned_phrases, get_banned_phrases
 from rewrite_app.rewrite.fact_diff import compare_facts
+from rewrite_app.rewrite.financial_glossary import (
+    find_glossary_confusions,
+    get_glossary,
+)
+from rewrite_app.rewrite.hedge_check import check_hedges
 from rewrite_app.rewrite.quality_gate import review_rewrite
 from rewrite_app.rewrite.quote_check import check_quotes
 from rewrite_app.rewrite.review_report import (
@@ -15,6 +20,7 @@ from rewrite_app.rewrite.review_report import (
     empty_filters,
     fact_checks_from_filters,
 )
+from rewrite_app.rewrite.structure_check import check_structure_pairs
 from rewrite_app.rewrite.title_lead import check_title_lead_pairs
 from rewrite_app.settings import RewriteSettings
 from sqlalchemy.orm import Session
@@ -27,9 +33,10 @@ def run_filters_1_5(
     facts_text: str = "",
     required_text: str = "",
     banned_phrases: list[dict[str, str]] | None = None,
+    glossary: list | None = None,
     title_body_pairs: list[tuple[str, str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Deterministic filters: missing / invented / distorted / quotes / banned / title_lead."""
+    """Deterministic filters: facts / quotes / banned / glossary / hedges / title_lead / structure."""
     filters = empty_filters()
     fact_parts = compare_facts(
         source_text=source_text,
@@ -41,8 +48,21 @@ def run_filters_1_5(
     filters.update(fact_parts)
     filters["quotes"] = check_quotes(source_text=source_text, rewrite_text=rewrite_text)
     filters["banned"] = find_banned_phrases(rewrite_text, phrases=banned_phrases)
+    filters["glossary"] = find_glossary_confusions(
+        source_text=source_text,
+        rewrite_text=rewrite_text,
+        glossary=glossary,
+    )
+    filters["hedges"] = check_hedges(source_text=source_text, rewrite_text=rewrite_text)
     if title_body_pairs:
-        filters["title_lead"] = check_title_lead_pairs(title_body_pairs)
+        filters["title_lead"] = check_title_lead_pairs(
+            title_body_pairs,
+            source_text=source_text,
+            facts_text=facts_text,
+        )
+        filters["structure"] = check_structure_pairs(
+            [(locale, body) for locale, _title, body in title_body_pairs]
+        )
     return filters
 
 
@@ -61,12 +81,14 @@ def run_rewrite_review(
 ) -> tuple[bool, list[str], dict[str, Any], str | None, str | None, Any]:
     """Run filters 1→5 then optional LLM filter 6; return gate-compatible tuple."""
     banned = get_banned_phrases(db)
+    glossary = get_glossary(db)
     filters = run_filters_1_5(
         source_text=sources_text,
         rewrite_text=rewrite_plain_text,
         facts_text=facts_text,
         required_text=required_facts_text or facts_text,
         banned_phrases=banned,
+        glossary=glossary,
         title_body_pairs=title_body_pairs,
     )
 

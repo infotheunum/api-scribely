@@ -36,3 +36,38 @@ def test_seo_review_warns_for_length_without_blocking():
 
     assert not seo_blocking_issues(report)
     assert any(issue["rule"] == "length" for issue in report["ru"]["issues"])
+
+
+def test_seo_review_warns_empty_og_and_bad_slug():
+    report = review_draft_seo(
+        title_ru="Биткоин обновил максимум на фоне притоков в ETF",
+        body_ru="Биткоин обновил максимум на фоне притоков в ETF после публикации данных.",
+        seo_title_ru="Биткоин обновил максимум на фоне притоков в ETF рынках",
+        seo_description_ru=(
+            "Биткоин обновил максимум на фоне притоков в ETF после публикации "
+            "данных по рынку и спросу инвесторов на продукт."
+        ),
+        focus_keyphrase_ru="биткоин",
+        og_title_ru="",
+        og_description_ru="",
+        slug_ru="Биткоин ETF",
+        title_en="Bitcoin hit a high on ETF inflows",
+        body_en="Bitcoin hit a high on ETF inflows after the data release.",
+        seo_title_en="Bitcoin hit a high on ETF inflows this week",
+        seo_description_en=(
+            "Bitcoin hit a high on ETF inflows after the data release and "
+            "stronger demand from institutional buyers in the market."
+        ),
+        focus_keyphrase_en="bitcoin",
+        og_title_en="Bitcoin hit a high on ETF inflows this week",
+        og_description_en=(
+            "Bitcoin hit a high on ETF inflows after the data release and "
+            "stronger demand from institutional buyers in the market."
+        ),
+        slug_en="bitcoin-etf-high",
+    )
+
+    assert not seo_blocking_issues(report)
+    ru_rules = {issue["rule"] for issue in report["ru"]["issues"]}
+    assert "og-sync" in ru_rules
+    assert "slug-format" in ru_rules

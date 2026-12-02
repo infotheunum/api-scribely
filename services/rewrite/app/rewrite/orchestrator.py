@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from common.rewrite_body_limits import (
     BODY_TARGET_MAX,
     BODY_TARGET_MIN,
+    SPARSE_TARGET_MAX,
+    SPARSE_TARGET_MIN,
     body_min_chars_for_source,
+    is_sparse_source,
 )
 from common.rewrite_output_locales import (
     fill_inactive_locale_fields,
@@ -25,6 +28,7 @@ from rewrite_app.prompt.style_guide import (
     BODY_SOFT_MAX_CHARS,
     REWRITE_FIDELITY_CONTRACT,
 )
+from rewrite_app.rewrite.financial_glossary import get_glossary, glossary_prompt_block
 from rewrite_app.rewrite.openrouter_client import extract_json
 from rewrite_app.rewrite.rewrite_review import run_rewrite_review
 from rewrite_app.rewrite.rotation import AllKeysExhaustedError, call_with_rotation
@@ -39,6 +43,25 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 QUALITY_REQUIRED_FACT_LIMIT = 12
 QUALITY_REQUIRED_NUMBER_LIMIT = 3
+
+# AppSetting: block rewrite acceptance when filters 1–5 report critical findings
+# even if full quality_gate (semantic LLM) is off. Default ON after Dec 2026 audit.
+CRITICAL_FACTS_BLOCK_KEY = "quality_gate.critical_facts_block"
+CRITICAL_FACTS_BLOCK_DEFAULT = True
+
+_INCOMPLETE_SOURCE_MARKERS = (
+    "read the full story",
+    "read more",
+    "continue reading",
+    "subscribe to continue",
+    "subscribers only",
+    "paywall",
+    "читать далее",
+    "читайте полностью",
+    "полный текст",
+    "для продолжения",
+    "оформите подписку",
+)
 
 
 def _quality_required_facts(facts_text: str) -> str:
@@ -96,15 +119,31 @@ class BodyLengthProfile:
     hard_min: int
 
 
-def _body_length_profile(sources_text: str) -> BodyLengthProfile:
-    """Aim the editorial band so free models clear the hard floor.
+def source_looks_incomplete(sources_text: str) -> bool:
+    """RSS excerpt / paywall stubs must not be treated as full articles."""
+    text = (sources_text or "").strip()
+    if is_sparse_source(len(text)):
+        return True
+    lowered = text.lower()
+    return any(marker in lowered for marker in _INCOMPLETE_SOURCE_MARKERS)
 
-    Sparse sources must still reach BODY_MIN_CHARS; the prompt target stays
-    2500–3000 so the model does not stop at a short summary. Richer sources
-    may use the soft upper band.
+
+def _body_length_profile(
+    sources_text: str, *, incomplete: bool | None = None
+) -> BodyLengthProfile:
+    """Aim the editorial band from source volume.
+
+    Truncated/sparse sources use a reduced hard-min and target so the model is
+    not forced to invent water to clear 1500–2500 (Dec 2026 audit). Richer
+    sources keep the standard aspiration band.
     """
     source_chars = len(sources_text.strip())
-    hard_min = body_min_chars_for_source(source_chars)
+    sparse = is_sparse_source(source_chars) or bool(incomplete)
+    hard_min = body_min_chars_for_source(0 if sparse else source_chars)
+    if sparse:
+        return BodyLengthProfile(
+            source_chars, SPARSE_TARGET_MIN, SPARSE_TARGET_MAX, hard_min
+        )
     if source_chars <= 5000:
         return BodyLengthProfile(
             source_chars, BODY_TARGET_MIN, BODY_TARGET_MAX, hard_min
@@ -268,11 +307,19 @@ def rewrite_cluster(
     after MAX_ATTEMPTS failed regenerate attempts (ТЗ §4.20 dead-letter)."""
     locales = get_output_locales(db)
     quality_required_facts = _quality_required_facts(facts_text)
-    profile = _body_length_profile(sources_text)
+    incomplete_source = source_looks_incomplete(sources_text)
+    profile = _body_length_profile(sources_text, incomplete=incomplete_source)
+    effective_flags = flags_text
+    if incomplete_source:
+        effective_flags = (
+            f"{flags_text}\n"
+            "- source_incomplete=true: оригинал похож на RSS-фрагмент/excerpt; "
+            "не достраивай отсутствующие разделы, пиши только из переданного текста."
+        ).strip()
     user_prompt = _build_user_prompt(
         sources_text=sources_text,
         facts_text=facts_text,
-        flags_text=flags_text,
+        flags_text=effective_flags,
         style_overlay_note=style_overlay_note,
         locales=locales,
         profile=profile,
@@ -281,7 +328,11 @@ def rewrite_cluster(
     system_prompt = (
         f"{prompt_version.template.rstrip()}\n\n{_body_length_rule(locales, profile)}\n\n"
         f"{REWRITE_FIDELITY_CONTRACT}\n\n"
+        f"{glossary_prompt_block(get_glossary(db))}\n\n"
         f"{site_category_prompt_block(db)}"
+    )
+    critical_facts_block = bool(
+        get_setting(db, CRITICAL_FACTS_BLOCK_KEY, CRITICAL_FACTS_BLOCK_DEFAULT)
     )
     last_error: Exception | None = None
     retry_note = ""
@@ -332,16 +383,23 @@ def rewrite_cluster(
                 seo_title_en=result.seo_en.seo_title,
                 seo_description_en=result.seo_en.seo_description,
                 focus_keyphrase_en=result.seo_en.focus_keyphrase,
+                og_title_en=result.seo_en.og_title,
+                og_description_en=result.seo_en.og_description,
+                slug_en=result.seo_en.slug,
                 title_ru=result.title_ru,
                 body_ru=result.body_ru,
                 seo_title_ru=result.seo_ru.seo_title,
                 seo_description_ru=result.seo_ru.seo_description,
                 focus_keyphrase_ru=result.seo_ru.focus_keyphrase,
+                og_title_ru=result.seo_ru.og_title,
+                og_description_ru=result.seo_ru.og_description,
+                slug_ru=result.seo_ru.slug,
             )
             gate_strict = bool(get_setting(db, "quality_gate.enabled", False))
             # Always run deterministic filters 1–5 so editors see QA flags even
-            # when the hard gate is off (advisory mode). Paid semantic LLM (6)
-            # and dead-letter only in strict mode.
+            # when the hard gate is off. Paid semantic LLM (6) only in strict mode.
+            # Dec 2026 audit: critical findings from filters 1–5 block by default
+            # via quality_gate.critical_facts_block (independent of semantic LLM).
             approved, issues, review_report, _, _, quality_usage = run_rewrite_review(
                 db,
                 settings,
@@ -362,8 +420,14 @@ def rewrite_cluster(
             )
             review_report["all_extracted_facts"] = facts_text
             review_report["quality_gate_required_facts"] = quality_required_facts
-            review_report["quality_gate_mode"] = "strict" if gate_strict else "advisory"
-            if gate_strict and not approved:
+            review_report["source_incomplete"] = incomplete_source
+            if gate_strict:
+                review_report["quality_gate_mode"] = "strict"
+            elif critical_facts_block:
+                review_report["quality_gate_mode"] = "critical_facts_block"
+            else:
+                review_report["quality_gate_mode"] = "advisory"
+            if not approved and (gate_strict or critical_facts_block):
                 raise ValueError("quality gate failed: " + "; ".join(issues[:8]))
             if quality_usage is not None:
                 token_usage += quality_usage
