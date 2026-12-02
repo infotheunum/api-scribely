@@ -16,6 +16,7 @@ FILTER_KEYS = (
     "banned",
     "glossary",
     "hedges",
+    "domain_terms",
     "title_lead",
     "structure",
     "semantic",

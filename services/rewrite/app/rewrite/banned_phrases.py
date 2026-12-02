@@ -74,6 +74,10 @@ DEFAULT_BANNED_PHRASES: list[dict[str, str]] = [
     {"phrase": "лендинг", "category": "bad_translation"},
     {"phrase": "кредитный etf", "category": "bad_translation"},
     {"phrase": "кредитный ETF", "category": "bad_translation"},
+    # audit P3 — leftover English / empty connectives
+    {"phrase": "breakthroughs", "category": "bad_translation"},
+    {"phrase": "В завершение", "category": "evaluation"},
+    {"phrase": "В заключение", "category": "evaluation"},
 ]
 
 # Critical categories block advisory/strict gates; political stays warning.
