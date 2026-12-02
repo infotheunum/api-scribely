@@ -132,7 +132,12 @@ def test_filter_fluff_rewrite_low_entity_coverage():
         "Токенизация продолжает трансформировать традиционные финансовые системы, "
         "открывая новые возможности для участников рынка и меняя инфраструктуру."
     )
-    result = compare_facts(source_text=source, rewrite_text=rewrite)
+    facts = (
+        "- [who] Sam Altman\n"
+        "- [number] $82.8 million\n"
+        "- [number] 73%\n"
+    )
+    result = compare_facts(source_text=source, rewrite_text=rewrite, facts_text=facts)
     assert result["missing"]["status"] == "critical"
     assert result["missing"]["entity_coverage_pct"] < 35
     assert any(f.get("category") == "entity_coverage" for f in result["missing"]["findings"])
@@ -218,6 +223,87 @@ def test_filter_million_to_billion_magnitude():
     result = compare_facts(source_text=source, rewrite_text=rewrite)
     assert result["distorted"]["status"] == "critical"
     assert any("искажена цифра" in f["message"] for f in result["distorted"]["findings"])
+
+
+def test_filter_attached_billion_matches_ru_milliard():
+    """$13B / $13 billion must match «$13 млрд», not go missing after $13 truncation."""
+    from rewrite_app.rewrite.fact_diff import extract_numbers
+
+    hits = extract_numbers("Amazon prices $13B of 0.75% convertible notes")
+    billion = next(h for h in hits if h.value == 13_000_000_000)
+    assert "13" in billion.raw and billion.kind == "money"
+
+    source = "Amazon prices $13B of 0.75% convertible notes due 2030."
+    rewrite = (
+        "Amazon разместила конвертируемые облигации на сумму $13 млрд "
+        "с купонной ставкой 0,75% и сроком погашения в 2030 году."
+    )
+    facts = (
+        "- [number] 13B\n"
+        "- [number] 0.75%\n"
+        "- [essence] Amazon prices $13 billion of 0.75% convertible notes due in 2030"
+    )
+    result = compare_facts(source_text=source, rewrite_text=rewrite, facts_text=facts)
+    assert not any(
+        "13" in (f.get("source_span") or "") or "billion" in (f.get("source_span") or "")
+        for f in result["missing"]["findings"]
+    )
+    assert not any("искажена цифра" in f["message"] for f in result["distorted"]["findings"])
+
+
+def test_filter_arabic_thousand_matches_ru_thousands():
+    """«60 ألف» must equal «60 000» / «60 тыс», not flag magnitude distortion."""
+    source = (
+        "تذبذب سعر بتكوين حول مستوى 60 ألف دولار، "
+        "لتسجل أدنى مستوى عند 59484 دولاراً، بما يصل إلى 1.4%."
+    )
+    rewrite = (
+        "Цена биткоина колеблется около 60 000 долларов, "
+        "минимум 59 484 доллара (−1,4%). Дженсена Хуана и Дин Чин."
+    )
+    facts = "- [number] 60000\n- [number] 1.4\n- [number] 59484\n- [who] دين تشين"
+    result = compare_facts(source_text=source, rewrite_text=rewrite, facts_text=facts)
+    assert not any("60" in (f.get("source_span") or "") for f in result["distorted"]["findings"])
+    assert not any("دين" in (f.get("source_span") or "") for f in result["missing"]["findings"])
+    assert not any(
+        "Дженсена" in (f.get("rewrite_span") or "") or "Дин" in (f.get("rewrite_span") or "")
+        for f in result["invented"]["findings"]
+    )
+
+
+def test_filter_missing_names_only_from_who_not_body_noise():
+    """Title-Case segments / collective roles must not become critical missing."""
+    avex = compare_facts(
+        source_text=(
+            "Merchandise revenue in Avex's Music Business segment jumped 65.7% YoY, "
+            "while its Anime & Visual Content segment grew revenues 47.7%."
+        ),
+        rewrite_text=(
+            "Сегмент музыкального бизнеса Avex увеличил выручку от товаров на 65,7%. "
+            "Сегмент Anime & Visual Content расширил доходы на 47,7%."
+        ),
+        facts_text=(
+            "- [who] Japan’s Avex\n"
+            "- [what] Merchandise revenue in Avex's Music Business segment jumped 65.7% YoY"
+        ),
+    )
+    assert not any("Music Business" in f["message"] for f in avex["missing"]["findings"])
+    # Who head «Japan's Avex» / Avex covered by rewrite token Avex.
+    assert not any(
+        "Avex" in f["message"] and "пропало имя" in f["message"]
+        for f in avex["missing"]["findings"]
+    )
+
+    fed = compare_facts(
+        source_text=(
+            "Economists see higher Fed terminal rate risk, market prices in 2026 hikes. "
+            "Higher Fed terminal rates could tighten financial conditions."
+        ),
+        rewrite_text="Экономисты отмечают риск повышения конечной ставки ФРС в 2026 году.",
+        facts_text="- [who] Economists\n- [when] 2026",
+    )
+    assert not any("Economists" in f["message"] for f in fed["missing"]["findings"])
+    assert not any("Higher Fed" in f["message"] for f in fed["missing"]["findings"])
 
 
 def test_filter_money_million_ru_variants_match():

@@ -1,4 +1,17 @@
-"""Deterministic filters 1–3: missing / invented / distorted facts."""
+"""Deterministic filters 1–3: missing / invented / distorted facts.
+
+Architecture (do not turn this into a growing word dump):
+
+- **Code owns algorithms**: number/date parsers, magnitude equivalence
+  (``$13B`` ↔ ``$13 млрд``, ``60 ألف`` ↔ ``60 000``), fuzzy name fold.
+- **Missing names = enrichment ``[who]`` only**, never Title-Case body noise
+  (``Music Business``, ``Higher Fed``). Collective roles (``Economists``)
+  are a closed linguistic class, not a per-draft allow-list.
+- **Do not critical-check what we cannot verify** (Arabic/CJK → RU translit).
+- **Ban/style phrase lists** live in ``banned_phrases.py`` / AppSetting —
+  not here. If a check needs endless new stop-words, the check is wrong:
+  generalize the matcher or drop the rule.
+"""
 
 from __future__ import annotations
 
@@ -15,13 +28,18 @@ _NAME_FUZZY_TOKEN = 80
 _NAME_FUZZY_SHORT = 72  # Wood↔Vud, Su↔Su
 # Fluff rewrite: too few source anchors survive → critical even if some are warnings.
 _COVERAGE_FLOOR_PCT = 35
-_COVERAGE_MIN_ANCHORS = 3
+# With who-only name anchors, two money/name hits already detect fluff.
+_COVERAGE_MIN_ANCHORS = 2
 
 _CURRENCY = r"(?:\$|€|£|¥|USD|EUR|RUB|USDT)"
+# Spaced units (млн/billion/ألف) or attached finance shorthand ($13B, 60k, 450M).
 _SUFFIX = (
-    r"(?:\s*(?:млн|млрд|тыс\.?|"
+    r"(?:"
+    r"\s*(?:млн|млрд|тыс\.?|ألف|مليون|مليار|"
     r"миллион(?:а|ов)?|миллиард(?:а|ов)?|"
-    r"million|billion|thousand|k|m|bn|btc|eth|%|pct|процент(?:а|ов)?))"
+    r"million|billion|thousand|btc|eth|%|pct|процент(?:а|ов)?)"
+    r"|(?:[KMBkmb]|bn)\b"
+    r")"
 )
 _NUMBER_RE = re.compile(
     rf"(?i)(?<![A-Za-zА-Яа-я0-9])"
@@ -101,7 +119,7 @@ _DATE_RE = re.compile(
 )
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
 
-# EN↔RU place/org aliases for invented-name false positives.
+# Stable EN↔RU place/org aliases (fixed set — not a growing FP dump).
 _PLACE_ALIASES: tuple[tuple[str, str], ...] = (
     ("middle east", "ближний восток"),
     ("central america", "центральной америки"),
@@ -110,6 +128,40 @@ _PLACE_ALIASES: tuple[tuple[str, str], ...] = (
     ("united states", "соединенные штаты"),
     ("wall street journal", "уолл-стрит джорнал"),
     ("european central bank", "европейский центральный банк"),
+)
+
+# Collective roles are never required person anchors (closed linguistic class).
+_GENERIC_ROLES = frozenset(
+    {
+        "economist",
+        "economists",
+        "analyst",
+        "analysts",
+        "expert",
+        "experts",
+        "official",
+        "officials",
+        "researcher",
+        "researchers",
+        "source",
+        "sources",
+        "observer",
+        "observers",
+        "authorities",
+        "regulators",
+        "traders",
+        "investors",
+        "экономист",
+        "экономисты",
+        "аналитик",
+        "аналитики",
+        "эксперт",
+        "эксперты",
+        "источник",
+        "источники",
+        "регулятор",
+        "регуляторы",
+    }
 )
 
 # Narrow direction inversions (same sentence / short window).
@@ -125,6 +177,7 @@ _NAME_EN_RE = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _NAME_RU_RE = re.compile(r"\b([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)+)\b")
 _WHO_FACT_RE = re.compile(r"^-\s*\[who\]\s*(.+)$", re.I | re.M)
 
+# Outlet / geography strings that Title-Case extractors misread as people.
 _STOP_NAMES = frozenset(
     {
         "The Block",
@@ -225,6 +278,10 @@ _NAME_STOP_TOKENS = frozenset(
         "capital",
         "капитала",
         "капитал",
+        "higher",
+        "lower",
+        "rising",
+        "falling",
     }
 )
 
@@ -268,14 +325,16 @@ def _parse_number(raw: str) -> _NumberHit | None:
     lower = token.lower()
     kind = "plain"
     if re.search(
-        r"[\$€£¥]|usd|eur|rub|usdt|млн|млрд|миллион|миллиард|million|billion", lower
+        r"[\$€£¥]|usd|eur|rub|usdt|млн|млрд|миллион|миллиард|million|billion|"
+        r"ألف|مليون|مليار",
+        lower,
     ):
         kind = "money"
     if re.search(r"\bbtc\b|\beth\b", lower):
         kind = "crypto"
     if "%" in token or "pct" in lower or "процент" in lower:
         kind = "percent"
-    # Attached $60k / 80k without currency still counts as money shorthand.
+    # Attached $60k / 80k / $13B without currency still counts as money shorthand.
     if kind == "plain" and re.search(r"(?i)\d\s*[kmb]\b", lower):
         kind = "money"
 
@@ -284,20 +343,21 @@ def _parse_number(raw: str) -> _NumberHit | None:
         return None
 
     multiplier = 1.0
-    # Match both "60k" / "$80k" (attached) and "60 k" / "60 thousand".
-    if re.search(r"млрд|миллиард|billion|(?<![a-z])bn\b", lower):
+    # Match "60k"/"$13B" (attached), "60 thousand", and Arabic ألف/مليون/مليار.
+    if re.search(r"млрд|миллиард|billion|مليار|(?<![a-z])bn\b|(?<=\d)b\b", lower):
         multiplier = 1_000_000_000
-    elif re.search(r"млн|миллион|million|(?<![a-z])m\b", lower) and not re.search(
+    elif re.search(r"млн|миллион|million|مليون|(?<![a-z])m\b|(?<=\d)m\b", lower) and not re.search(
         r"\bbtc\b|\beth\b", lower
     ):
         multiplier = 1_000_000
-    elif re.search(r"тыс|thousand|(?<![a-z])k\b", lower):
+    elif re.search(r"тыс|thousand|ألف|(?<![a-z])k\b|(?<=\d)k\b", lower):
         multiplier = 1_000
 
     core = re.sub(r"(?i)^(?:\$|€|£|¥|usd|eur|rub|usdt)\s*", "", token)
     core = re.sub(
-        r"(?i)\s*(?:млн|млрд|тыс\.?|миллион(?:а|ов)?|миллиард(?:а|ов)?|"
-        r"million|billion|thousand|k|m|bn|btc|eth|%|pct|"
+        r"(?i)\s*(?:млн|млрд|тыс\.?|ألف|مليون|مليار|"
+        r"миллион(?:а|ов)?|миллиард(?:а|ов)?|"
+        r"million|billion|thousand|[kmb]|bn|btc|eth|%|pct|"
         r"процент(?:а|ов)?)\s*$",
         "",
         core,
@@ -412,13 +472,55 @@ def _looks_like_person_or_org(name: str) -> bool:
     return True
 
 
+def _who_head(raw: str) -> str:
+    """Keep «Дин Чин» from «Дин Чин, аналитик Bitunix»."""
+    head = (raw or "").split(",", 1)[0].strip()
+    head = re.split(r"\s+[—–-]\s+", head, maxsplit=1)[0].strip()
+    return _strip_noise(head)
+
+
+def _is_generic_role(name: str) -> bool:
+    tokens = [t for t in (name or "").casefold().split() if t]
+    if not tokens:
+        return True
+    if len(tokens) == 1:
+        return tokens[0] in _GENERIC_ROLES
+    return all(t in _GENERIC_ROLES or t in _NAME_STOP_TOKENS for t in tokens)
+
+
+def extract_required_who_names(facts_text: str = "") -> list[str]:
+    """Must-keep people/orgs: only enrichment ``[who]``, never Title-Case body noise.
+
+    Segment labels («Music Business») and collective roles («Economists») are
+    not required anchors — that stops the endless FP allow-list treadmill.
+    Non-Latin who (Arabic/CJK) cannot be verified against RU translit → skip.
+    """
+    names: list[str] = []
+    seen: set[str] = set()
+    for match in _WHO_FACT_RE.finditer(facts_text or ""):
+        head = _who_head(match.group(1))
+        if len(head) < 3 or head in _STOP_NAMES:
+            continue
+        if _is_generic_role(head) or _is_non_latin_script_name(head):
+            continue
+        key = head.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(head)
+    return names
+
+
 def extract_names(text: str, facts_text: str = "") -> list[str]:
+    """Allow-list names for invented checks (body Title-Case + who heads)."""
     names: list[str] = []
     seen: set[str] = set()
 
     def _add(name: str, *, from_who_fact: bool = False) -> None:
-        cleaned = _strip_noise(name)
+        cleaned = _who_head(name) if from_who_fact else _strip_noise(name)
         if len(cleaned) < 3 or cleaned in _STOP_NAMES:
+            return
+        if from_who_fact and (_is_generic_role(cleaned) or _is_non_latin_script_name(cleaned)):
             return
         if not from_who_fact and not _looks_like_person_or_org(cleaned):
             return
@@ -549,9 +651,17 @@ def name_covered_in_rewrite(name: str, rewrite_names: list[str], rewrite_text: s
     """Missing-name check with exact, in-text, and fuzzy translit match."""
     if not name:
         return True
+    # Non-Latin source names (Arabic who-facts) cannot block a RU rewrite.
+    if _is_non_latin_script_name(name):
+        return True
     needle = name.casefold()
     if needle in rewrite_text.casefold():
         return True
+    folded_rewrite = _fold_name(rewrite_text)
+    for en, ru in _PLACE_ALIASES:
+        if needle == en or _fold_name(name) == _fold_name(en):
+            if ru in rewrite_text.casefold() or _fold_name(ru) in folded_rewrite:
+                return True
     for other in rewrite_names:
         if names_fuzzy_match(name, other):
             return True
@@ -566,7 +676,7 @@ def name_covered_in_rewrite(name: str, rewrite_names: list[str], rewrite_text: s
             if other_tokens and _token_fuzzy_ok(folded_last, other_tokens[-1]):
                 return True
         # Folded last name may appear as Latin in a RU rewrite body.
-        if folded_last and folded_last in _fold_name(rewrite_text):
+        if folded_last and folded_last in folded_rewrite:
             return True
     return False
 
@@ -612,10 +722,36 @@ def _has_magnitude_suffix(raw: str) -> bool:
     return bool(
         re.search(
             r"(?i)(?:млн|млрд|миллион|миллиард|million|billion|thousand|"
-            r"(?<![a-z])(?:k|m|bn)\b)",
+            r"ألف|مليون|مليار|(?<![a-z])(?:k|m|bn)\b|(?<=\d)[kmb]\b)",
             raw or "",
         )
     )
+
+
+def _is_non_latin_script_name(name: str) -> bool:
+    """Arabic/CJK/etc. names cannot be verified against RU/EN transliteration."""
+    letters = [c for c in (name or "") if c.isalpha()]
+    if not letters:
+        return False
+    latin_or_cyr = sum(
+        1
+        for c in letters
+        if ("a" <= c.lower() <= "z") or ("\u0400" <= c <= "\u04FF")
+    )
+    return latin_or_cyr / len(letters) < 0.5
+
+
+def _source_is_mostly_non_latin(text: str) -> bool:
+    """True when the wire story is Arabic/CJK — RU names are transliterations."""
+    letters = [c for c in (text or "") if c.isalpha()]
+    if len(letters) < 40:
+        return False
+    latin_or_cyr = sum(
+        1
+        for c in letters
+        if ("a" <= c.lower() <= "z") or ("\u0400" <= c <= "\u04FF")
+    )
+    return latin_or_cyr / len(letters) < 0.35
 
 
 def _same_significant_digits(a: float, b: float) -> bool:
@@ -668,9 +804,15 @@ def _numbers_match(a: _NumberHit, b: _NumberHit) -> bool:
         return True
     # Truncated money only: "$236.8 million" ↔ "$236,8" (no suffix on rewrite).
     # Do NOT treat "$85 000" ↔ "$85 000 000" as a match — that is magnitude distortion.
+    # Integer "$13" must not claim "$13 млрд" (that used to eat the real $13B hit).
     hi, lo = (a, b) if a.value > b.value else (b, a)
     if hi.kind == "money" and lo.kind in {"money", "plain"}:
         if _has_magnitude_suffix(hi.raw) and not _has_magnitude_suffix(lo.raw):
+            lo_truncated = bool(re.search(r"[.,]\d", lo.raw)) or (
+                abs(lo.value - round(lo.value)) > 1e-9
+            )
+            if not lo_truncated:
+                return False
             for scale in (1_000.0, 1_000_000.0, 1_000_000_000.0):
                 if abs(hi.value - lo.value * scale) <= max(1e-6 * hi.value, 1e-3):
                     return True
@@ -746,10 +888,10 @@ def compare_facts(
     figure from every wire story in a ~2k rewrite.
     """
     required_corpus = (required_text or "").strip() or source_text
-    # Missing / distorted: only the reviewable critical set.
+    # Missing / distorted: numbers/dates from critical corpus; names only [who].
     req_numbers = extract_numbers(required_corpus)
     req_dates = extract_dates(required_corpus)
-    req_names = extract_names(required_corpus, facts_text)
+    req_names = extract_required_who_names(facts_text)
     # Invented: anything in the rewrite must appear somewhere in the sources.
     src_numbers = extract_numbers(source_text)
     rew_numbers = extract_numbers(rewrite_text)
@@ -980,8 +1122,12 @@ def compare_facts(
             )
         )
 
+    source_non_latin = _source_is_mostly_non_latin(source_text)
     for name in rew_names:
         if name_supported_by_source(name, src_names, source_text):
+            continue
+        # Arabic/CJK wires: RU person names are expected transliterations.
+        if source_non_latin:
             continue
         # Bilingual rewrites often transliterate EN orgs into RU (and vice versa);
         # treat unmatched names as editorial warnings, not dead-letter blockers.

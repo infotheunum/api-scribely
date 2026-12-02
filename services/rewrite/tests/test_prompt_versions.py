@@ -35,6 +35,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V43_NOTES,
     PROMPT_V44_NOTES,
     PROMPT_V45_NOTES,
+    PROMPT_V46_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -50,6 +51,7 @@ from rewrite_app.prompt.versions import (
     create_v43_compact_from_active,
     create_v44_compact_from_active,
     create_v45_compact_from_active,
+    create_v46_compact_from_active,
     get_active_prompt_version,
 )
 
@@ -414,3 +416,21 @@ def test_v45_compact_title_no_figures(clean_db):
     assert "без «пять недель»" in candidate.template
     assert "не rippleripple" in candidate.template
     assert create_v45_compact_from_active(clean_db).id == candidate.id
+
+
+def test_v46_compact_opinion_attribution_and_finance_terms(clean_db):
+    active = PromptVersion(
+        template="old",
+        status=PromptVersionStatus.ACTIVE,
+        notes="v45",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v46_compact_from_active(clean_db)
+    assert candidate.notes == PROMPT_V46_NOTES
+    assert "МНЕНИЕ ≠ ФАКТ" in candidate.template
+    assert "Не дописывай SEC" in candidate.template
+    assert "Ханке" in candidate.template
+    assert "revenue/выручка" in candidate.template
+    assert create_v46_compact_from_active(clean_db).id == candidate.id
