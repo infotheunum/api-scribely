@@ -103,6 +103,20 @@ def check_title_lead(
     findings: list[dict] = []
     label = f" ({locale})" if locale else ""
 
+    # V28: announcement title has no digits / $ amounts — figures live in the lead.
+    if _DIGIT.search(title) or "$" in title or "€" in title or "£" in title:
+        findings.append(
+            finding(
+                severity="warning",
+                message=(
+                    f"в заголовке анонса есть цифра/сумма{label}: "
+                    "оставь в title только «что случилось», цифру перенеси в лид"
+                ),
+                rewrite_span=title[:120],
+                category="title_has_figure",
+            )
+        )
+
     if title_n and (title_n == lead_n or title_n == para_n):
         findings.append(
             finding(

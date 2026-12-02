@@ -63,23 +63,36 @@ _MONTHS = {
     "december": 12,
 }
 
+# EN month abbreviations must be whole words: otherwise «mar» matches market,
+# «dec» matches decided → false «пропала дата».
+_MONTH_ABBR = (
+    r"jan\.?|feb\.?|mar\.?|apr\.?|jun\.?|jul\.?|aug\.?|sep(?:t)?\.?|oct\.?|nov\.?|dec\.?"
+)
+_MONTH_NAME_EN = (
+    r"january|february|march|april|may|june|july|august|september|october|"
+    r"november|december"
+)
 _DATE_RE = re.compile(
     r"(?i)(?:\b(?:в|во)\s+)?"
     r"(?:"
     r"(?P<day>\d{1,2})\s+"
     r"(?P<month_name>января|февраля|марта|апреля|мая|июня|июля|августа|"
-    r"сентября|октября|ноября|декабря|january|february|march|april|may|june|"
-    r"july|august|september|october|november|december|"
-    r"jan\.?|feb\.?|mar\.?|apr\.?|jun\.?|jul\.?|aug\.?|sep(?:t)?\.?|oct\.?|nov\.?|dec\.?)"
+    r"сентября|октября|ноября|декабря|"
+    + _MONTH_NAME_EN
+    + r"|(?:"
+    + _MONTH_ABBR
+    + r")\b)"
     r"(?:\s+(?P<year1>20\d{2}))?"
     r"|"
     r"(?P<month_only>январе|феврале|марте|апреле|мае|июне|июле|августе|"
-    r"сентябре|октябре|ноябре|декабре|january|february|march|april|may|june|"
-    r"july|august|september|october|november|december|"
-    r"jan\.?|feb\.?|mar\.?|apr\.?|jun\.?|jul\.?|aug\.?|sep(?:t)?\.?|oct\.?|nov\.?|dec\.?)"
+    r"сентябре|октябре|ноябре|декабре|"
+    + _MONTH_NAME_EN
+    + r"|(?:"
+    + _MONTH_ABBR
+    + r")\b)"
     r"(?:\s+(?P<year2>20\d{2}))?"
     r"|"
-    r"(?P<month_abbr>jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?"
+    r"\b(?P<month_abbr>jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?"
     r"\s+(?P<day2>\d{1,2})"
     r"(?:,?\s+(?P<year3>20\d{2}))?"
     r"|"
