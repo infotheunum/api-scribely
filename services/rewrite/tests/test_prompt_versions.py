@@ -32,6 +32,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V31_NOTES,
     PROMPT_V32_NOTES,
     PROMPT_V42_NOTES,
+    PROMPT_V43_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -44,6 +45,7 @@ from rewrite_app.prompt.versions import (
     create_v31_from_active,
     create_v32_from_active,
     create_v42_compact_from_active,
+    create_v43_compact_from_active,
     get_active_prompt_version,
 )
 
@@ -350,7 +352,26 @@ def test_v42_compact_replaces_stack_without_touching_active(clean_db):
     assert candidate.template == COMPACT_SYSTEM_PROMPT
     assert len(candidate.template) < 6000
     assert "Post-quantum / Post-AI" in candidate.template
+    assert "до ~10 слов" in candidate.template
     assert "huge stacked prompt" not in candidate.template
     assert clean_db.get(PromptVersion, active.id).status == PromptVersionStatus.ACTIVE
     again = create_v42_compact_from_active(clean_db)
+    assert again.id == candidate.id
+
+
+def test_v43_compact_includes_title_lead_rules(clean_db):
+    active = PromptVersion(
+        template="old",
+        status=PromptVersionStatus.ACTIVE,
+        notes="v42",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v43_compact_from_active(clean_db)
+    assert candidate.status == PromptVersionStatus.DRAFT
+    assert candidate.notes == PROMPT_V43_NOTES
+    assert "Без цифр" in candidate.template
+    assert "Не копируй заголовок" in candidate.template
+    again = create_v43_compact_from_active(clean_db)
     assert again.id == candidate.id
