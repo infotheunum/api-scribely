@@ -144,6 +144,7 @@ def _call_slot(
     openai_model: str,
     qwen_model: str,
     qwen_base_url: str,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, str, TokenUsage]:
     """Dispatch one rotation slot to the right provider client."""
     if key_alias in OPENROUTER_KEY_ALIASES:
@@ -166,6 +167,7 @@ def _call_slot(
             model=openai_model,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
+            reasoning_effort=reasoning_effort,
         )
     if key_alias == "qwen":
         return call_qwen(
@@ -204,16 +206,47 @@ def call_with_rotation(
     qwen_base_url: str = DEFAULT_QWEN_BASE_URL,
     prefer_key_alias: str | None = None,
     advance: bool = False,
+    force_provider: str | None = None,
+    force_model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, str, str, TokenUsage]:
     """Call paid LLMs with per-article round-robin.
 
     - ``advance=True``: pick next primary (EnrichCluster) and try it first.
     - ``prefer_key_alias``: pin to that slot (RewriteCluster after enrich).
+    - ``force_provider`` + ``force_model``: manual theme override (no RR).
     - Fallback only after the current slot fails — then walk remaining primaries.
     - OpenRouter is not used.
 
     Returns (raw_content, key_alias_used, model_used, token_usage).
     """
+    if force_provider and force_model:
+        provider = force_provider.strip().lower()
+        api_key = (api_keys.get(provider) or "").strip()
+        if not api_key:
+            raise AllKeysExhaustedError(
+                f"forced provider {provider} has no API key",
+                code="openrouter_no_keys_configured",
+            )
+        anthropic_model = force_model if provider == "anthropic" else anthropic_model
+        openai_model = force_model if provider == "openai" else openai_model
+        qwen_model = force_model if provider == "qwen" else qwen_model
+        content, model_used, token_usage = _call_slot(
+            key_alias=provider,
+            api_key=api_key,
+            free_models=[],
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            anthropic_model=anthropic_model,
+            openai_model=openai_model,
+            qwen_model=qwen_model,
+            qwen_base_url=qwen_base_url,
+            reasoning_effort=reasoning_effort if provider == "openai" else None,
+        )
+        _record_usage(db, provider, model_used, success=True)
+        db.commit()
+        return content, provider, model_used, token_usage or EMPTY_USAGE
+
     if prefer_key_alias and (api_keys.get(prefer_key_alias) or "").strip():
         start = prefer_key_alias
     elif advance:
@@ -249,6 +282,7 @@ def call_with_rotation(
                 openai_model=openai_model,
                 qwen_model=qwen_model,
                 qwen_base_url=qwen_base_url,
+                reasoning_effort=reasoning_effort if key_alias == "openai" else None,
             )
         except OpenRouterError as exc:
             logger.warning("slot %s failed (failover if others left): %s", key_alias, exc)

@@ -151,6 +151,9 @@ message EnrichClusterRequest {
   string cluster_id = 1;
   repeated SourceRef sources = 2;
   string trace_id = 3;
+  // Optional manual override (Актуальная тема). Empty = service defaults.
+  string llm_model = 4;
+  string reasoning_effort = 5; // minimal|low|medium|high for GPT-5*
 }
 
 message EnrichClusterResponse {
@@ -207,6 +210,9 @@ message RewriteClusterRequest {
   RewriterStyleOverlay style_overlay = 2;
   string prompt_version_id = 3; // empty = use currently active version
   string trace_id = 4;
+  // Optional manual override (Актуальная тема). Empty = service defaults.
+  string llm_model = 5;
+  string reasoning_effort = 6; // minimal|low|medium|high for GPT-5*
 }
 
 message RewriteClusterResponse {

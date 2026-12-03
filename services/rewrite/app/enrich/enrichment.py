@@ -62,7 +62,13 @@ ENRICH_SYSTEM_PROMPT = """\
 
 
 def enrich_cluster(
-    db: Session, settings: RewriteSettings, *, sources_text: str
+    db: Session,
+    settings: RewriteSettings,
+    *,
+    sources_text: str,
+    force_provider: str | None = None,
+    force_model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[EnrichResultSchema, str, str, TokenUsage]:
     """Returns (result, key_alias_used, model_used, token_usage). Raises RuntimeError
     after MAX_ATTEMPTS failed regenerate attempts — caller writes the
@@ -80,6 +86,9 @@ def enrich_cluster(
                 qwen_model=settings.qwen_model,
                 qwen_base_url=settings.qwen_base_url,
                 advance=True,
+                force_provider=force_provider,
+                force_model=force_model,
+                reasoning_effort=reasoning_effort,
             )
             data = extract_json(content)
             result = EnrichResultSchema.model_validate(data)
