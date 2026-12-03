@@ -47,9 +47,14 @@ logger = logging.getLogger(__name__)
 
 THEME_TTL_HOURS_KEY = "dispatch.theme_queue_ttl_hours"
 DEFAULT_THEME_TTL_HOURS = 24
+# in_flight without finish — worker crash/redeploy mid-gRPC; fail so queue unblocks.
+THEME_IN_FLIGHT_TTL_MINUTES_KEY = "dispatch.theme_in_flight_ttl_minutes"
+DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES = 45
 THEME_BATCH_SIZE = 1
 # Theme cards must clear sparse band after fulltext — иначе ~600 chars of water.
 THEME_MIN_SOURCE_CHARS = SPARSE_SOURCE_CHARS
+# Bound EnrichCluster / RewriteCluster so a hung rewrite service cannot pin the tick.
+THEME_GRPC_TIMEOUT_SEC = 600.0
 
 
 def _resolve_theme_article_body(
@@ -119,24 +124,58 @@ def cancel_queued_theme_jobs(db: Session) -> int:
     return len(jobs)
 
 
-def expire_stale_theme_jobs(db: Session) -> int:
+def expire_stale_theme_jobs(db: Session) -> tuple[int, list[ThemeRewriteJob]]:
+    """Expire old QUEUED + fail abandoned IN_FLIGHT (redeploy / hung gRPC).
+
+    Returns (changed_count, in_flight jobs to webhook after commit).
+    """
     ttl = max(1, int(get_setting(db, THEME_TTL_HOURS_KEY, DEFAULT_THEME_TTL_HOURS)))
     cutoff = datetime.now(UTC) - timedelta(hours=ttl)
-    jobs = list(
-        db.scalars(
-            select(ThemeRewriteJob).where(
-                ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED,
-                ThemeRewriteJob.queued_at < cutoff,
-            )
-        )
-    )
     now = datetime.now(UTC)
-    for job in jobs:
+    expired = 0
+    for job in db.scalars(
+        select(ThemeRewriteJob).where(
+            ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED,
+            ThemeRewriteJob.queued_at < cutoff,
+        )
+    ):
         job.status = ThemeRewriteJobStatus.EXPIRED
         job.finished_at = now
         job.error = f"expired after {ttl}h"
-    db.flush()
-    return len(jobs)
+        expired += 1
+
+    in_flight_ttl = max(
+        5,
+        int(
+            get_setting(
+                db,
+                THEME_IN_FLIGHT_TTL_MINUTES_KEY,
+                DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES,
+            )
+        ),
+    )
+    in_flight_cutoff = now - timedelta(minutes=in_flight_ttl)
+    notify: list[ThemeRewriteJob] = []
+    for job in db.scalars(
+        select(ThemeRewriteJob).where(
+            ThemeRewriteJob.status == ThemeRewriteJobStatus.IN_FLIGHT,
+            ThemeRewriteJob.started_at.is_not(None),
+            ThemeRewriteJob.started_at < in_flight_cutoff,
+        )
+    ):
+        job.status = ThemeRewriteJobStatus.FAILED
+        job.finished_at = now
+        job.error = f"stale_in_flight after {in_flight_ttl}m"
+        notify.append(job)
+    changed = expired + len(notify)
+    if changed:
+        db.flush()
+        logger.info(
+            "theme jobs expire queued=%s stale_in_flight=%s",
+            expired,
+            len(notify),
+        )
+    return changed, notify
 
 
 def enqueue_theme_rewrite(
@@ -261,7 +300,11 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
     if not is_manual_dispatch(db):
         return {"dispatched": 0, "failed": 0, "skipped": "mode_auto"}
 
-    expire_stale_theme_jobs(db)
+    cleared, stale_notify = expire_stale_theme_jobs(db)
+    if cleared:
+        db.commit()
+        for job in stale_notify:
+            notify_theme_rewrite(job)
     settings = settings or WorkerSettings()
     daily_limit = effective_daily_limit(db)
     remaining_today = max(0, daily_limit - _drafts_created_today(db))
@@ -270,7 +313,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
     )
     remaining_this_hour = max(0, target_per_hour - _drafts_created_this_hour(db))
     if remaining_today == 0 or remaining_this_hour == 0:
-        return {"dispatched": 0, "failed": 0}
+        return {"dispatched": 0, "failed": 0, "cleared_stale": cleared}
 
     jobs = list(
         db.scalars(
@@ -281,7 +324,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
         )
     )
     if not jobs:
-        return {"dispatched": 0, "failed": 0}
+        return {"dispatched": 0, "failed": 0, "cleared_stale": cleared}
 
     channel = build_rewrite_channel(settings)
     stub = rewrite_stub(channel)
@@ -317,7 +360,8 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 if job.reasoning_effort:
                     enrich_kwargs["reasoning_effort"] = job.reasoning_effort
                 enrich_resp = stub.EnrichCluster(
-                    rewrite_pb2.EnrichClusterRequest(**enrich_kwargs)
+                    rewrite_pb2.EnrichClusterRequest(**enrich_kwargs),
+                    timeout=THEME_GRPC_TIMEOUT_SEC,
                 )
                 db.refresh(job)
                 if job.status == ThemeRewriteJobStatus.CANCELLED:
@@ -350,7 +394,8 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 if job.reasoning_effort:
                     rewrite_kwargs["reasoning_effort"] = job.reasoning_effort
                 rewrite_resp = stub.RewriteCluster(
-                    rewrite_pb2.RewriteClusterRequest(**rewrite_kwargs)
+                    rewrite_pb2.RewriteClusterRequest(**rewrite_kwargs),
+                    timeout=THEME_GRPC_TIMEOUT_SEC,
                 )
                 # Honor API cancel that landed while enrich/rewrite was in flight.
                 db.refresh(job)
@@ -425,4 +470,4 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 logger.exception("theme rewrite unexpected failure")
     finally:
         channel.close()
-    return {"dispatched": dispatched, "failed": failed}
+    return {"dispatched": dispatched, "failed": failed, "cleared_stale": cleared}
