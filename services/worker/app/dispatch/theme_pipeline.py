@@ -48,14 +48,16 @@ logger = logging.getLogger(__name__)
 
 THEME_TTL_HOURS_KEY = "dispatch.theme_queue_ttl_hours"
 DEFAULT_THEME_TTL_HOURS = 24
-# in_flight without finish — worker crash/redeploy mid-gRPC; fail so queue unblocks.
+# Safety net for hung gRPC while this process is alive (> THEME_GRPC_TIMEOUT).
 THEME_IN_FLIGHT_TTL_MINUTES_KEY = "dispatch.theme_in_flight_ttl_minutes"
-DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES = 45
+DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES = 15
 THEME_BATCH_SIZE = 1
 # Theme cards must clear sparse band after fulltext — иначе ~600 chars of water.
 THEME_MIN_SOURCE_CHARS = SPARSE_SOURCE_CHARS
 # Bound EnrichCluster / RewriteCluster so a hung rewrite service cannot pin the tick.
 THEME_GRPC_TIMEOUT_SEC = 600.0
+# Jobs started before this process cannot still be running here (redeploy / crash).
+_PROCESS_STARTED_AT = datetime.now(UTC)
 
 
 def _resolve_theme_article_body(*, url: str, body: str, is_full_text: bool) -> tuple[str, bool]:
@@ -123,10 +125,20 @@ def cancel_queued_theme_jobs(db: Session) -> int:
     return len(jobs)
 
 
-def expire_stale_theme_jobs(db: Session) -> tuple[int, list[ThemeRewriteJob]]:
-    """Expire old QUEUED + fail abandoned IN_FLIGHT (redeploy / hung gRPC).
+def _requeue_abandoned_theme_job(job: ThemeRewriteJob, *, reason: str) -> None:
+    """IN_FLIGHT → QUEUED after crash/redeploy so the tick retries without editor click."""
+    job.status = ThemeRewriteJobStatus.QUEUED
+    job.started_at = None
+    job.finished_at = None
+    job.error = reason
+    job.cluster_id = None
+    job.draft_id = None
 
-    Returns (changed_count, in_flight jobs to webhook after commit).
+
+def expire_stale_theme_jobs(db: Session) -> tuple[int, list[ThemeRewriteJob]]:
+    """Expire old QUEUED + requeue abandoned IN_FLIGHT (redeploy / hung gRPC).
+
+    Returns (changed_count, requeued jobs to webhook after commit).
     """
     ttl = max(1, int(get_setting(db, THEME_TTL_HOURS_KEY, DEFAULT_THEME_TTL_HOURS)))
     cutoff = datetime.now(UTC) - timedelta(hours=ttl)
@@ -156,21 +168,26 @@ def expire_stale_theme_jobs(db: Session) -> tuple[int, list[ThemeRewriteJob]]:
     in_flight_cutoff = now - timedelta(minutes=in_flight_ttl)
     notify: list[ThemeRewriteJob] = []
     for job in db.scalars(
-        select(ThemeRewriteJob).where(
-            ThemeRewriteJob.status == ThemeRewriteJobStatus.IN_FLIGHT,
-            ThemeRewriteJob.started_at.is_not(None),
-            ThemeRewriteJob.started_at < in_flight_cutoff,
-        )
+        select(ThemeRewriteJob).where(ThemeRewriteJob.status == ThemeRewriteJobStatus.IN_FLIGHT)
     ):
-        job.status = ThemeRewriteJobStatus.FAILED
-        job.finished_at = now
-        job.error = f"stale_in_flight after {in_flight_ttl}m"
+        started = job.started_at
+        # Previous worker process died — reclaim on first tick after boot.
+        orphaned_by_restart = started is None or started < _PROCESS_STARTED_AT
+        hung_past_ttl = started is not None and started < in_flight_cutoff
+        if not orphaned_by_restart and not hung_past_ttl:
+            continue
+        reason = (
+            "requeued_after_worker_restart"
+            if orphaned_by_restart
+            else f"requeued_stale_in_flight after {in_flight_ttl}m"
+        )
+        _requeue_abandoned_theme_job(job, reason=reason)
         notify.append(job)
     changed = expired + len(notify)
     if changed:
         db.flush()
         logger.info(
-            "theme jobs expire queued=%s stale_in_flight=%s",
+            "theme jobs expire queued=%s requeued_in_flight=%s",
             expired,
             len(notify),
         )
