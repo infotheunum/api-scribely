@@ -11,6 +11,7 @@ from common.dispatch_mode import is_manual_dispatch
 from common.generation_hours import effective_daily_limit, record_manual_burst_draft
 from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.llm_token_totals import record_token_usage
+from common.theunum_draft_webhook import notify_draft_ready
 from common.theunum_theme_webhook import notify_theme_rewrite
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
 from db.app_settings import get_setting
@@ -320,6 +321,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 record_manual_burst_draft(db)
                 db.commit()
                 notify_theme_rewrite(job)
+                notify_draft_ready(draft)
                 dispatched += 1
             except grpc.RpcError as exc:
                 db.rollback()
