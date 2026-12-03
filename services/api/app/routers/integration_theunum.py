@@ -878,6 +878,7 @@ def integration_enqueue_theme_rewrite(
     body: ThemeRewriteIn,
     db: Session = Depends(get_db),
 ) -> ThemeRewriteOut:
+    from common.active_topics import claim_active_topic
     from common.dispatch_mode import get_dispatch_mode, is_manual_dispatch
     from common.generation_hours import effective_daily_limit
     from common.manual_llm_catalog import resolve_manual_model, resolve_reasoning_effort
@@ -901,6 +902,19 @@ def integration_enqueue_theme_rewrite(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+
+    try:
+        # PICKED → drops out of GET active-topics; rebuild skips overlapping clusters.
+        claim_active_topic(db, topic)
+    except ValueError as exc:
+        code = str(exc)
+        if code in {
+            "active_topic_already_picked",
+            "active_topic_already_queued",
+            "active_topic_not_pickable",
+        }:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=code) from exc
+        raise
 
     job = ThemeRewriteJob(
         id=uuid.uuid4(),

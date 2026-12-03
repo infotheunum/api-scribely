@@ -1,51 +1,64 @@
 from __future__ import annotations
 
-from common.active_topics import build_active_topic_snapshots, list_active_topics
+import pytest
+from common.active_topics import (
+    build_active_topic_snapshots,
+    claim_active_topic,
+    list_active_topics,
+)
 from db.enums import ActiveTopicSnapshotStatus, SourceTier, SourceType, TopicStatus
 from db.models import NewsCluster, RawItem, Source
+from worker_app.dispatch.theme_pipeline import enqueue_theme_rewrite
 
 
-def test_build_active_topics_counts_materials_and_sources(clean_db):
-    sources = []
-    for i in range(3):
+def _add_sources(db, *, prefix: str, count: int = 3) -> list[Source]:
+    sources: list[Source] = []
+    for i in range(count):
         source = Source(
-            name=f"src-{i}",
-            url=f"https://example.com/{i}",
+            name=f"{prefix}-src-{i}",
+            url=f"https://example.com/{prefix}/{i}",
             type=SourceType.RSS,
             tier=SourceTier.TIER_1,
             language="en",
         )
-        clean_db.add(source)
+        db.add(source)
         sources.append(source)
-    clean_db.commit()
+    db.commit()
+    return sources
 
-    # Three clusters with near-identical *unit* embeddings → one merged topic.
-    # (Production encode() L2-normalizes; raw [0.2]*N dots to 0.64 < merge threshold.)
-    emb = [1.0] + [0.0] * 15
+
+def _add_clusters(db, *, sources: list[Source], prefix: str, emb: list[float]) -> None:
     for i, source in enumerate(sources):
         cluster = NewsCluster(
-            trace_id=f"t{i}",
+            trace_id=f"{prefix}-t{i}",
             priority_score=5.0,
             topic_status=TopicStatus.IN_TOPIC,
             embedding=emb,
         )
-        clean_db.add(cluster)
-        clean_db.commit()
-        clean_db.add(
+        db.add(cluster)
+        db.commit()
+        db.add(
             RawItem(
                 source_id=source.id,
-                external_id=f"ext-{i}",
-                url=f"https://example.com/a/{i}",
-                title=f"Shared story angle {i}",
+                external_id=f"{prefix}-ext-{i}",
+                url=f"https://example.com/{prefix}/a/{i}",
+                title=f"{prefix} Shared story angle {i}",
                 body="x" * 400,
                 language="en",
-                trace_id=f"t{i}",
+                trace_id=f"{prefix}-t{i}",
                 cluster_id=cluster.id,
                 embedding=emb,
                 is_full_text=True,
             )
         )
-        clean_db.commit()
+        db.commit()
+
+
+def test_build_active_topics_counts_materials_and_sources(clean_db):
+    sources = _add_sources(clean_db, prefix="a")
+    # Unit embedding so cosine merge fires across the three clusters.
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="a", emb=emb)
 
     rows = build_active_topic_snapshots(clean_db)
     clean_db.commit()
@@ -59,3 +72,80 @@ def test_build_active_topics_counts_materials_and_sources(clean_db):
     assert built_at is not None
     assert window == 6
     assert listed
+
+
+def test_claim_hides_topic_from_list_and_blocks_double_claim(clean_db):
+    sources = _add_sources(clean_db, prefix="claim")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="claim", emb=emb)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    topic = rows[0]
+
+    claim_active_topic(clean_db, topic)
+    clean_db.commit()
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+
+    _, _, listed = list_active_topics(clean_db)
+    assert all(row.id != topic.id for row in listed)
+
+    with pytest.raises(ValueError, match="active_topic_already_picked"):
+        claim_active_topic(clean_db, topic)
+
+
+def test_enqueue_claims_topic_and_rebuild_skips_overlap(clean_db):
+    sources = _add_sources(clean_db, prefix="pick")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="pick", emb=emb)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    topic = rows[0]
+    topic_id = topic.id
+
+    job = enqueue_theme_rewrite(clean_db, active_topic_id=topic_id, queued_by="editor")
+    clean_db.commit()
+    assert job.active_topic_id == topic_id
+
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+
+    _, _, listed = list_active_topics(clean_db)
+    assert listed == []
+
+    with pytest.raises(ValueError, match="active_topic_already_picked"):
+        enqueue_theme_rewrite(clean_db, active_topic_id=topic_id)
+
+    # Same underlying clusters must not reappear as a new ACTIVE card.
+    rebuilt = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert rebuilt == []
+    _, _, listed_after = list_active_topics(clean_db)
+    assert listed_after == []
+
+
+def test_rebuild_keeps_unrelated_topic_after_pick(clean_db):
+    sources_a = _add_sources(clean_db, prefix="ax")
+    sources_b = _add_sources(clean_db, prefix="bx")
+    emb_a = [1.0] + [0.0] * 15
+    emb_b = [0.0, 1.0] + [0.0] * 14
+    _add_clusters(clean_db, sources=sources_a, prefix="ax", emb=emb_a)
+    _add_clusters(clean_db, sources=sources_b, prefix="bx", emb=emb_b)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert len(rows) == 2
+
+    picked = rows[0]
+    enqueue_theme_rewrite(clean_db, active_topic_id=picked.id)
+    clean_db.commit()
+
+    rebuilt = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert len(rebuilt) == 1
+    assert rebuilt[0].id != picked.id
+    _, _, listed = list_active_topics(clean_db)
+    assert len(listed) == 1
+    assert listed[0].id != picked.id

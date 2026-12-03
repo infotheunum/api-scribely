@@ -124,7 +124,11 @@ class DispatchMode(enum.StrEnum):
 
 
 class ActiveTopicSnapshotStatus(enum.StrEnum):
+    # Listed for editors to pick.
     ACTIVE = "active"
+    # Taken into theme-rewrite — hidden from the pick list.
+    PICKED = "picked"
+    # Replaced by a newer hourly snapshot (or expired pick).
     SUPERSEDED = "superseded"
 
 
