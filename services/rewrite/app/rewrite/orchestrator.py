@@ -307,6 +307,9 @@ def rewrite_cluster(
     flags_text: str,
     style_overlay_note: str = "Оверлей стиля не назначен — используй house style.",
     prefer_key_alias: str | None = None,
+    force_provider: str | None = None,
+    force_model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[RewriteResultSchema, str, str, TokenUsage, dict]:
     """Returns (result, key_alias_used, model_used, token_usage). Raises RuntimeError
     after MAX_ATTEMPTS failed regenerate attempts (ТЗ §4.20 dead-letter)."""
@@ -367,6 +370,9 @@ def rewrite_cluster(
                 qwen_base_url=settings.qwen_base_url,
                 prefer_key_alias=editor_preferred_alias,
                 advance=False,
+                force_provider=force_provider,
+                force_model=force_model,
+                reasoning_effort=reasoning_effort,
             )
             data = fill_inactive_locale_fields(extract_json(content), locales)
             previous_draft_json = json.dumps(data, ensure_ascii=False)

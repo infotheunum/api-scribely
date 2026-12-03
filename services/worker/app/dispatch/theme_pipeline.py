@@ -125,6 +125,8 @@ def enqueue_theme_rewrite(
     active_topic_id: uuid.UUID,
     angle: str | None = None,
     queued_by: str | None = None,
+    llm_model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> ThemeRewriteJob:
     topic = db.get(ActiveTopicSnapshot, active_topic_id)
     if topic is None:
@@ -137,6 +139,8 @@ def enqueue_theme_rewrite(
         status=ThemeRewriteJobStatus.QUEUED,
         title=topic.title,
         angle=angle,
+        llm_model=llm_model,
+        reasoning_effort=reasoning_effort,
         queued_by=queued_by,
         queued_at=datetime.now(UTC),
     )
@@ -260,12 +264,17 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 job.trace_id = cluster.trace_id
                 set_trace_id(cluster.trace_id)
                 sources = _build_source_refs(cluster)
+                enrich_kwargs: dict = {
+                    "cluster_id": str(cluster.id),
+                    "sources": sources,
+                    "trace_id": cluster.trace_id,
+                }
+                if job.llm_model:
+                    enrich_kwargs["llm_model"] = job.llm_model
+                if job.reasoning_effort:
+                    enrich_kwargs["reasoning_effort"] = job.reasoning_effort
                 enrich_resp = stub.EnrichCluster(
-                    rewrite_pb2.EnrichClusterRequest(
-                        cluster_id=str(cluster.id),
-                        sources=sources,
-                        trace_id=cluster.trace_id,
-                    )
+                    rewrite_pb2.EnrichClusterRequest(**enrich_kwargs)
                 )
                 # Persist context via existing helper path — import late to avoid cycles.
                 from worker_app.dispatch.pipeline import _persist_cluster_context
@@ -286,10 +295,16 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     failed += 1
                     continue
                 db.commit()
+                rewrite_kwargs: dict = {
+                    "context": enrich_resp.context,
+                    "trace_id": cluster.trace_id,
+                }
+                if job.llm_model:
+                    rewrite_kwargs["llm_model"] = job.llm_model
+                if job.reasoning_effort:
+                    rewrite_kwargs["reasoning_effort"] = job.reasoning_effort
                 rewrite_resp = stub.RewriteCluster(
-                    rewrite_pb2.RewriteClusterRequest(
-                        context=enrich_resp.context, trace_id=cluster.trace_id
-                    )
+                    rewrite_pb2.RewriteClusterRequest(**rewrite_kwargs)
                 )
                 draft = _persist_draft(
                     db,
@@ -306,6 +321,8 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     "theme_job_id": str(job.id),
                     "active_topic_id": str(topic.id),
                     "angle": job.angle,
+                    "llm_model": job.llm_model,
+                    "reasoning_effort": job.reasoning_effort,
                     "material_count": topic.material_count,
                     "source_count": topic.source_count,
                 }

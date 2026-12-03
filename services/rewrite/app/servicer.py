@@ -25,6 +25,25 @@ _NOT_IMPLEMENTED_MSG = (
 )
 
 
+def _manual_llm_force(llm_model: str, reasoning_effort: str) -> dict:
+    """Map optional gRPC override fields to call_with_rotation kwargs."""
+    mid = (llm_model or "").strip()
+    if not mid:
+        return {}
+    from common.manual_llm_catalog import resolve_manual_model, resolve_reasoning_effort
+
+    try:
+        model = resolve_manual_model(mid)
+        effort = resolve_reasoning_effort(model, reasoning_effort or None)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    return {
+        "force_provider": model.provider,
+        "force_model": model.id,
+        "reasoning_effort": effort,
+    }
+
+
 def _abort_runtime_dead_letter(context, *, cluster_id: str, method: str, exc: RuntimeError) -> None:
     """Tag validation / regenerate dead-letters so worker does not show keys_exhausted."""
     detail = str(exc)
@@ -100,8 +119,15 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
         try:
             sources_text = _sources_text(request.sources)
             try:
+                force = _manual_llm_force(
+                    getattr(request, "llm_model", "") or "",
+                    getattr(request, "reasoning_effort", "") or "",
+                )
                 result, key_alias, model, token_usage = enrich_cluster(
-                    db, settings, sources_text=sources_text
+                    db,
+                    settings,
+                    sources_text=sources_text,
+                    **force,
                 )
             except AllKeysExhaustedError as exc:
                 context.abort(
@@ -219,6 +245,10 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                         f"source too thin for rewrite ({body_chars} body chars); "
                         "headline-only / empty RSS — need article text"
                     )
+                force = _manual_llm_force(
+                    getattr(request, "llm_model", "") or "",
+                    getattr(request, "reasoning_effort", "") or "",
+                )
                 result, key_alias, model, token_usage, review_report = rewrite_cluster(
                     db,
                     settings,
@@ -228,6 +258,7 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                     flags_text=flags_text,
                     style_overlay_note=style_note,
                     prefer_key_alias=(request.context.llm_key_alias or None),
+                    **force,
                 )
             except AllKeysExhaustedError as exc:
                 context.abort(

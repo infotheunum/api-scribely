@@ -224,10 +224,14 @@ POST /pipeline/active-topics/rebuild
 ### 7.3. Генерация по выбранной теме
 
 ```http
+GET  /pipeline/manual-models
 POST /pipeline/theme-rewrite
 GET  /pipeline/theme-rewrite?status=…
 DELETE /pipeline/theme-rewrite
 ```
+
+`POST` body (manual only): `{ active_topic_id, angle?, llm_model?, reasoning_effort? }`.  
+Allowlist вплоть до Sonnet; для GPT-5\* — `reasoning_effort`: `minimal|low|medium|high` (default `low`).
 
 → job → Draft с `generation_mode=manual` (только если `dispatch.mode=manual`).
 
