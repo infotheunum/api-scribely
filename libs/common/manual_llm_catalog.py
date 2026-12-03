@@ -7,6 +7,9 @@ from dataclasses import dataclass
 # GPT-5 family supports reasoning_effort on Chat Completions.
 REASONING_EFFORTS = ("minimal", "low", "medium", "high")
 
+# Retired from the picker; map enqueue to current default (no 422).
+_LEGACY_MODEL_IDS = frozenset({"gpt-4o-mini"})
+
 
 @dataclass(frozen=True)
 class ManualLlmModel:
@@ -17,20 +20,12 @@ class ManualLlmModel:
     tier: str  # cheap | mid | high
 
 
-# Manual theme-rewrite: OpenAI only. Default = самая простая (gpt-4o-mini),
-# остальное — явный выбор редактора.
+# Manual theme-rewrite: OpenAI only. Default = gpt-4.1-mini.
 MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
-    ManualLlmModel(
-        id="gpt-4o-mini",
-        provider="openai",
-        label="GPT-4o mini (default)",
-        supports_reasoning_effort=False,
-        tier="cheap",
-    ),
     ManualLlmModel(
         id="gpt-4.1-mini",
         provider="openai",
-        label="GPT-4.1 mini",
+        label="GPT-4.1 mini (default)",
         supports_reasoning_effort=False,
         tier="cheap",
     ),
@@ -57,7 +52,7 @@ MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
     ),
 )
 
-DEFAULT_MANUAL_MODEL_ID = "gpt-4o-mini"
+DEFAULT_MANUAL_MODEL_ID = "gpt-4.1-mini"
 _BY_ID = {m.id: m for m in MANUAL_LLM_MODELS}
 
 
@@ -81,6 +76,8 @@ def catalog_payload() -> dict:
 
 def resolve_manual_model(model_id: str | None) -> ManualLlmModel:
     mid = (model_id or "").strip() or DEFAULT_MANUAL_MODEL_ID
+    if mid in _LEGACY_MODEL_IDS:
+        mid = DEFAULT_MANUAL_MODEL_ID
     model = _BY_ID.get(mid)
     if model is None:
         raise ValueError(f"unsupported_manual_model:{mid}")

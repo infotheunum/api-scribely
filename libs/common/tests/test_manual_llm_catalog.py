@@ -9,13 +9,13 @@ from common.manual_llm_catalog import (
 )
 
 
-def test_catalog_default_4o_mini_with_choice() -> None:
+def test_catalog_default_41_mini_without_4o_mini() -> None:
     payload = catalog_payload()
     ids = {item["id"] for item in payload["items"]}
-    assert DEFAULT_MANUAL_MODEL_ID == "gpt-4o-mini"
-    assert payload["default_model"] == "gpt-4o-mini"
+    assert DEFAULT_MANUAL_MODEL_ID == "gpt-4.1-mini"
+    assert payload["default_model"] == "gpt-4.1-mini"
+    assert "gpt-4o-mini" not in ids
     assert ids == {
-        "gpt-4o-mini",
         "gpt-4.1-mini",
         "gpt-5-mini",
         "gpt-5",
@@ -26,11 +26,14 @@ def test_catalog_default_4o_mini_with_choice() -> None:
         assert "approx_usd_per_article" not in item
 
 
+def test_legacy_4o_mini_maps_to_default() -> None:
+    model = resolve_manual_model("gpt-4o-mini")
+    assert model.id == "gpt-4.1-mini"
+
+
 def test_resolve_reasoning_only_for_gpt5() -> None:
-    mini = resolve_manual_model("gpt-4o-mini")
-    assert resolve_reasoning_effort(mini, "high") is None
     gpt41 = resolve_manual_model("gpt-4.1-mini")
-    assert resolve_reasoning_effort(gpt41, "low") is None
+    assert resolve_reasoning_effort(gpt41, "high") is None
     gpt5 = resolve_manual_model("gpt-5")
     assert resolve_reasoning_effort(gpt5, None) == "low"
     assert resolve_reasoning_effort(gpt5, "medium") == "medium"

@@ -565,3 +565,116 @@ def test_integration_dispatch_pacing(client, clean_db):
     )
     assert again.status_code == 200
     assert again.json() == {"target_per_hour": 10, "max_item_age_hours": 20}
+
+
+def _picked_topic_with_failed_job(db):
+    from common.dispatch_mode import set_dispatch_mode
+    from db.enums import (
+        ActiveTopicSnapshotStatus,
+        DispatchMode,
+        ThemeRewriteJobStatus,
+    )
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+
+    set_dispatch_mode(db, DispatchMode.MANUAL)
+    topic = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=6,
+        title="Retryable theme",
+        score=1.0,
+        material_count=3,
+        source_count=2,
+        headlines=["Retryable theme"],
+        member_refs=[
+            {
+                "raw_item_id": str(__import__("uuid").uuid4()),
+                "title": "Retryable theme",
+                "url": "https://example.com/retry",
+            }
+        ],
+        status=ActiveTopicSnapshotStatus.PICKED,
+    )
+    db.add(topic)
+    db.flush()
+    job = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.FAILED,
+        title=topic.title,
+        llm_model="gpt-4.1-mini",
+        angle="prior-angle",
+        error="boom",
+        queued_at=datetime.now(UTC),
+        finished_at=datetime.now(UTC),
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(topic)
+    db.refresh(job)
+    return topic, job
+
+
+def test_integration_return_active_topic_after_failure(client, clean_db):
+    from db.enums import ActiveTopicSnapshotStatus
+    from db.models import ActiveTopicSnapshot
+
+    topic, _job = _picked_topic_with_failed_job(clean_db)
+    resp = client.post(
+        "/integrations/theunum/v1/pipeline/active-topics/return",
+        headers=AUTH_HEADERS,
+        json={"active_topic_id": str(topic.id)},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "active_topic_id": str(topic.id),
+        "status": ActiveTopicSnapshotStatus.ACTIVE,
+    }
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.ACTIVE
+
+    again = client.post(
+        "/integrations/theunum/v1/pipeline/active-topics/return",
+        headers=AUTH_HEADERS,
+        json={"active_topic_id": str(topic.id)},
+    )
+    assert again.status_code == 409
+    assert again.json()["detail"] == "active_topic_not_picked"
+    assert clean_db.get(ActiveTopicSnapshot, topic.id).status == ActiveTopicSnapshotStatus.ACTIVE
+
+
+def test_integration_retry_theme_rewrite_after_failure(client, clean_db):
+    from db.enums import ActiveTopicSnapshotStatus, ThemeRewriteJobStatus
+    from db.models import ThemeRewriteJob
+    from sqlalchemy import select
+
+    topic, failed = _picked_topic_with_failed_job(clean_db)
+    resp = client.post(
+        "/integrations/theunum/v1/pipeline/theme-rewrite/retry",
+        headers=AUTH_HEADERS,
+        json={
+            "active_topic_id": str(topic.id),
+            "queued_by": "admin-retry",
+        },
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["status"] == ThemeRewriteJobStatus.QUEUED
+    assert body["llm_model"] == "gpt-4.1-mini"
+    assert body["job_id"] != str(failed.id)
+
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+
+    queued = clean_db.scalars(
+        select(ThemeRewriteJob).where(ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED)
+    ).all()
+    assert len(queued) == 1
+    assert queued[0].queued_by == "admin-retry"
+    assert queued[0].angle == "prior-angle"
+
+    conflict = client.post(
+        "/integrations/theunum/v1/pipeline/theme-rewrite/retry",
+        headers=AUTH_HEADERS,
+        json={"active_topic_id": str(topic.id)},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "active_topic_already_queued"
