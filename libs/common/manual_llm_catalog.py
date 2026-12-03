@@ -11,21 +11,19 @@ REASONING_EFFORTS = ("minimal", "low", "medium", "high")
 @dataclass(frozen=True)
 class ManualLlmModel:
     id: str
-    provider: str  # openai | anthropic | qwen
+    provider: str  # openai
     label: str
     supports_reasoning_effort: bool
-    approx_usd_per_article: str
     tier: str  # cheap | mid | high
 
 
-# Ceiling: Sonnet (not Opus). Default stays current production OpenAI mini.
+# Manual theme-rewrite: OpenAI only (prod keys / spend). Default = gpt-4.1-mini.
 MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
     ManualLlmModel(
         id="gpt-4.1-mini",
         provider="openai",
         label="GPT-4.1 mini (default)",
         supports_reasoning_effort=False,
-        approx_usd_per_article="$0.02–0.04",
         tier="cheap",
     ),
     ManualLlmModel(
@@ -33,7 +31,6 @@ MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
         provider="openai",
         label="GPT-5 mini",
         supports_reasoning_effort=True,
-        approx_usd_per_article="$0.01–0.03",
         tier="cheap",
     ),
     ManualLlmModel(
@@ -41,7 +38,6 @@ MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
         provider="openai",
         label="GPT-5",
         supports_reasoning_effort=True,
-        approx_usd_per_article="$0.05–0.15",
         tier="mid",
     ),
     ManualLlmModel(
@@ -49,32 +45,7 @@ MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
         provider="openai",
         label="GPT-5.2",
         supports_reasoning_effort=True,
-        approx_usd_per_article="$0.06–0.18",
         tier="mid",
-    ),
-    ManualLlmModel(
-        id="claude-haiku-4-5-20251001",
-        provider="anthropic",
-        label="Claude Haiku 4.5",
-        supports_reasoning_effort=False,
-        approx_usd_per_article="$0.03–0.08",
-        tier="cheap",
-    ),
-    ManualLlmModel(
-        id="claude-sonnet-4-5-20250929",
-        provider="anthropic",
-        label="Claude Sonnet 4.5 (cap)",
-        supports_reasoning_effort=False,
-        approx_usd_per_article="$0.10–0.25",
-        tier="high",
-    ),
-    ManualLlmModel(
-        id="qwen-plus",
-        provider="qwen",
-        label="Qwen Plus",
-        supports_reasoning_effort=False,
-        approx_usd_per_article="$0.01–0.03",
-        tier="cheap",
     ),
 )
 
@@ -93,7 +64,6 @@ def catalog_payload() -> dict:
                 "provider": m.provider,
                 "label": m.label,
                 "supports_reasoning_effort": m.supports_reasoning_effort,
-                "approx_usd_per_article": m.approx_usd_per_article,
                 "tier": m.tier,
             }
             for m in MANUAL_LLM_MODELS

@@ -10,12 +10,14 @@ from common.manual_llm_catalog import (
 )
 
 
-def test_catalog_has_default_and_sonnet_cap() -> None:
+def test_catalog_openai_only_no_approx_price() -> None:
     payload = catalog_payload()
     ids = {item["id"] for item in payload["items"]}
     assert DEFAULT_MANUAL_MODEL_ID in ids
-    assert "claude-sonnet-4-5-20250929" in ids
-    assert "claude-opus" not in " ".join(ids)
+    assert ids == {"gpt-4.1-mini", "gpt-5-mini", "gpt-5", "gpt-5.2"}
+    for item in payload["items"]:
+        assert item["provider"] == "openai"
+        assert "approx_usd_per_article" not in item
 
 
 def test_resolve_reasoning_only_for_gpt5() -> None:
@@ -31,3 +33,7 @@ def test_resolve_reasoning_only_for_gpt5() -> None:
 def test_unknown_model_rejected() -> None:
     with pytest.raises(ValueError):
         resolve_manual_model("gpt-5-pro")
+    with pytest.raises(ValueError):
+        resolve_manual_model("claude-sonnet-4-5-20250929")
+    with pytest.raises(ValueError):
+        resolve_manual_model("qwen-plus")
