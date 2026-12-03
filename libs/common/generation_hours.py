@@ -1,12 +1,12 @@
 """Per-day generation windows for poll → rewrite.
 
 Defaults (Europe/Minsk):
-- Mon–Fri 06:00–18:00
-- Sat–Sun 02:00–09:00 (night→morning), then full pause
-- Weekend daily draft cap 25
+- Mon–Fri 08:00–17:00 (aligned with Актуальная тема cron)
+- Sat–Sun schedule off — manual mode / burst / theme-rewrite only
+- Weekend daily draft cap 25 (applies if weekends are re-enabled)
 - Admin can request a manual burst (e.g. +25) outside the window
 
-Tunable via AppSetting / Admin UI without redeploy (ТЗ §4.21).
+Tunable via AppSetting / Admin UI without redeploy.
 """
 
 from __future__ import annotations
@@ -38,10 +38,12 @@ WEEKEND_DAILY_LIMIT_KEY = "queue.weekend_daily_limit"
 
 DEFAULT_ENABLED = True
 DEFAULT_TIMEZONE = "Europe/Minsk"
-DEFAULT_WEEKDAY_START = 6
-DEFAULT_WEEKDAY_END = 18
-DEFAULT_WEEKEND_START = 2
-DEFAULT_WEEKEND_END = 9
+# Align with Актуальная тема hourly cron (08–17 Europe/Minsk).
+DEFAULT_WEEKDAY_START = 8
+DEFAULT_WEEKDAY_END = 17
+# Weekends: schedule off — manual mode / burst / theme-rewrite only.
+DEFAULT_WEEKEND_START = 8
+DEFAULT_WEEKEND_END = 17
 DEFAULT_WEEKDAY_DAILY_LIMIT = 150
 DEFAULT_WEEKEND_DAILY_LIMIT = 25
 DEFAULT_WORKING_DAYS = (0, 1, 2, 3, 4)
@@ -66,10 +68,11 @@ _DESCRIPTIONS = {
     WORKING_DAYS_KEY: "Legacy JSON array of allowed weekdays where Mon=0 ... Sun=6.",
     SCHEDULE_KEY: (
         "Per-day generation windows: "
-        '{"0":{"enabled":true,"start":6,"end":18},...} Mon=0 … Sun=6.'
+        '{"0":{"enabled":true,"start":8,"end":17},...} Mon=0 … Sun=6. '
+        "Default: weekdays 08–17, weekends disabled (manual)."
     ),
     WEEKEND_DAILY_LIMIT_KEY: (
-        "Max drafts created on Sat/Sun during the scheduled morning window "
+        "Max drafts created on Sat/Sun when weekend days are enabled "
         "(editorial day, Europe/Minsk). Weekdays use queue.daily_limit."
     ),
     MANUAL_BURST_KEY: (
@@ -148,7 +151,7 @@ def _as_positive_int(raw: Any, default: int) -> int:
 
 def default_day_window(weekday: int) -> DayWindow:
     if weekday >= 5:
-        return DayWindow(True, DEFAULT_WEEKEND_START, DEFAULT_WEEKEND_END)
+        return DayWindow(False, DEFAULT_WEEKEND_START, DEFAULT_WEEKEND_END)
     return DayWindow(True, DEFAULT_WEEKDAY_START, DEFAULT_WEEKDAY_END)
 
 

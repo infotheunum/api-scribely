@@ -132,7 +132,7 @@ def human_reason_message(reason_code: str, *, detail: str | None = None) -> str:
         REASON_REWRITE_UNAVAILABLE: "scribely-rewrite недоступен по gRPC.",
         REASON_GENERATION_OUTSIDE_HOURS: (
             "Генерация статей вне рабочего окна (по умолчанию будни "
-            "06:00–18:00 Europe/Minsk). Это штатно — без alert."
+            "08:00–17:00 Europe/Minsk будни; выходные — ручной режим). Это штатно — без alert."
         ),
         REASON_DRAFTS_STUCK_DRAFTING: (
             "Черновики зависли в drafting и не доходят до Export "
