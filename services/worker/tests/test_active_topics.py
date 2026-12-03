@@ -198,3 +198,88 @@ def test_rebuild_keeps_unrelated_topic_after_pick(clean_db):
     _, _, listed = list_active_topics(clean_db)
     assert len(listed) == 1
     assert listed[0].id != picked.id
+
+
+def _add_named_clusters(
+    db,
+    *,
+    sources: list[Source],
+    prefix: str,
+    emb: list[float],
+    title: str,
+    url_host: str,
+) -> None:
+    """Orthogonal clusters with a shared story title (jaccard≈0, tokens overlap)."""
+    for i, source in enumerate(sources):
+        cluster = NewsCluster(
+            trace_id=f"{prefix}-t{i}",
+            priority_score=5.0,
+            topic_status=TopicStatus.IN_TOPIC,
+            embedding=emb,
+        )
+        db.add(cluster)
+        db.commit()
+        db.add(
+            RawItem(
+                source_id=source.id,
+                external_id=f"{prefix}-ext-{i}",
+                url=f"https://{url_host}/{prefix}/{i}",
+                title=f"{title} ({prefix}-{i})",
+                body="x" * 400,
+                language="en",
+                trace_id=f"{prefix}-t{i}",
+                cluster_id=cluster.id,
+                embedding=emb,
+                is_full_text=True,
+            )
+        )
+        db.commit()
+
+
+def test_claim_picks_same_story_sibling_with_different_clusters(clean_db):
+    """Aikido-style: two cards, jaccard 0 on clusters, same funding story."""
+    sources_a = _add_sources(clean_db, prefix="aik_a")
+    sources_b = _add_sources(clean_db, prefix="aik_b")
+    emb_a = [1.0] + [0.0] * 15
+    emb_b = [0.0, 1.0] + [0.0] * 14
+    _add_named_clusters(
+        clean_db,
+        sources=sources_a,
+        prefix="aik_a",
+        emb=emb_a,
+        title="Aikido Security raises $370 million at $4 billion valuation",
+        url_host="techcrunch.com",
+    )
+    _add_named_clusters(
+        clean_db,
+        sources=sources_b,
+        prefix="aik_b",
+        emb=emb_b,
+        title="Aikido Security привлекла $370 млн при оценке в $4 млрд",
+        url_host="tech.eu",
+    )
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert len(rows) == 2
+
+    first, second = rows[0], rows[1]
+    claim_active_topic(clean_db, first)
+    clean_db.commit()
+    clean_db.refresh(first)
+    clean_db.refresh(second)
+    assert first.status == ActiveTopicSnapshotStatus.PICKED
+    assert second.status == ActiveTopicSnapshotStatus.PICKED
+
+    _, _, listed = list_active_topics(clean_db)
+    assert listed == []
+
+    with pytest.raises(ValueError, match="active_topic_same_story_already_taken"):
+        # Simulate a leftover ACTIVE twin that slipped past sibling pick.
+        second.status = ActiveTopicSnapshotStatus.ACTIVE
+        clean_db.flush()
+        claim_active_topic(clean_db, second)
+
+    rebuilt = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert rebuilt == []
