@@ -43,12 +43,16 @@ ENRICH_SYSTEM_PROMPT = """\
 - press_release: материал похож на официальный пресс-релиз компании/проекта.
 - regulated: касается регулирования или регуляторов (SEC, CFTC, MiCA и т.п.).
 - market_sensitive: может повлиять на рыночные/инвестиционные решения.
-- fact_conflict: источники в кластере расходятся в конкретной цифре, дате
-  или имени — существенно, а не на уровне погрешности (не расходятся в
-  тоне/акцентах — только в фактах). Разные цифры/цены, объяснимые просто
-  разным временем публикации источников (например, курс актива за
-  несколько минут/часов) — это НЕ конфликт, если источники не утверждают
-  взаимоисключающее об одном и том же моменте времени.
+- fact_conflict: ТОЛЬКО при взаимоисключающих утверждениях об одном и том
+  же факте (одна и та же сумма раунда / имя персоны / дата события /
+  статус сделки). По умолчанию false. НЕ ставь true из‑за:
+  • разных акцентов, формулировок, заголовков или объёма деталей;
+  • цен/курсов актива, снятых в разное время (минуты–сутки);
+  • одной суммы в $ и её же приблизительного эквивалента в €/£ (курс);
+  • «около / roughly / ~» vs точной цифры из другого источника;
+  • разных цитат или комментариев экспертов без спора о hard facts.
+  Если fact_conflict=true — fact_conflict_note ОБЯЗАТЕЛЕН: что именно
+  противоречит чему (цифра A vs цифра B). Без конкретной пары — false.
 - political_core: главная суть материала — политика (выборы, партии, политик,
   межгосударственный конфликт или политическая борьба), а не рынок/технология.
   Упоминание регулятора или закона само по себе не делает материал политическим.
@@ -102,6 +106,10 @@ def enrich_cluster(
                     or f"sponsored/partner source marker «{marker}»"
                 )
                 logger.info("enrich forced promotional_or_partner from marker «%s»", marker)
+            # Drop hollow conflict flags — models love fact_conflict=true without a note.
+            if result.fact_conflict and not (result.fact_conflict_note or "").strip():
+                logger.info("enrich cleared fact_conflict without note")
+                result.fact_conflict = False
             return result, key_alias, model, token_usage
         except AllKeysExhaustedError:
             raise  # no point regenerating — no key can even be reached
