@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 
 from db.app_settings import get_setting
 from db.enums import ActiveTopicSnapshotStatus, ThemeRewriteJobStatus
@@ -32,7 +34,7 @@ DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
 DEFAULT_PICK_RETENTION_HOURS = 48
-# Jaccard overlap of cluster_ids vs a picked topic → skip on rebuild.
+# Jaccard overlap of cluster/url keys vs a picked topic → skip on rebuild.
 _PICK_OVERLAP_FLOOR = 0.45
 
 _OPEN_JOB_STATUSES = (
@@ -40,6 +42,78 @@ _OPEN_JOB_STATUSES = (
     ThemeRewriteJobStatus.IN_FLIGHT,
     ThemeRewriteJobStatus.DONE,
 )
+
+_TITLE_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "to",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "at",
+        "as",
+        "by",
+        "from",
+        "is",
+        "are",
+        "its",
+        "new",
+        "after",
+        "over",
+        "into",
+        "about",
+        "says",
+        "said",
+        "will",
+        "has",
+        "have",
+        "been",
+        "vs",
+        "и",
+        "на",
+        "по",
+        "в",
+        "с",
+        "к",
+        "из",
+        "за",
+        "о",
+        "об",
+        "для",
+        "от",
+        "это",
+        "как",
+    }
+)
+_DEAL_MARKERS = frozenset(
+    {
+        "raise",
+        "raises",
+        "raised",
+        "funding",
+        "fund",
+        "valuation",
+        "million",
+        "billion",
+        "mln",
+        "mrd",
+        "unicorn",
+        "round",
+        "привлекла",
+        "привлекли",
+        "оценке",
+        "оценка",
+        "млн",
+        "млрд",
+    }
+)
+_TOKEN_RE = re.compile(r"[a-zA-Zа-яА-ЯёЁ0-9]+", re.UNICODE)
 
 
 @dataclass
@@ -78,19 +152,66 @@ def _best_title(items: list[RawItem]) -> str:
     return "Untitled topic"
 
 
+def _normalize_url(url: str | None) -> str | None:
+    raw = (url or "").strip()
+    if not raw.startswith("http"):
+        return None
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return None
+    host = (parsed.netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = (parsed.path or "").rstrip("/").lower()
+    if not host:
+        return None
+    return f"{host}{path}"
+
+
+def _title_tokens(*texts: str) -> set[str]:
+    tokens: set[str] = set()
+    for text in texts:
+        for match in _TOKEN_RE.findall((text or "").lower()):
+            if len(match) < 3 or match in _TITLE_STOPWORDS:
+                continue
+            tokens.add(match)
+    return tokens
+
+
 def member_cluster_ids(member_refs: list | None) -> set[str]:
-    """Stable ids for overlap checks across rebuilds."""
+    """Stable ids for overlap checks across rebuilds (clusters / raw fallback)."""
     out: set[str] = set()
     for ref in member_refs or []:
         if not isinstance(ref, dict):
             continue
         cluster_id = ref.get("cluster_id")
         if cluster_id:
-            out.add(str(cluster_id))
+            out.add(f"cluster:{cluster_id}")
             continue
         raw_id = ref.get("raw_item_id")
         if raw_id:
             out.add(f"raw:{raw_id}")
+    return out
+
+
+def member_claim_keys(
+    member_refs: list | None, *, title: str | None = None
+) -> set[str]:
+    """Claim fingerprint: clusters + canonical URLs + title tokens."""
+    out = member_cluster_ids(member_refs)
+    titles = [title] if title else []
+    for ref in member_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        norm = _normalize_url(ref.get("url") if isinstance(ref.get("url"), str) else None)
+        if norm:
+            out.add(f"url:{norm}")
+        ref_title = ref.get("title")
+        if isinstance(ref_title, str) and ref_title.strip():
+            titles.append(ref_title)
+    for token in _title_tokens(*titles):
+        out.add(f"tok:{token}")
     return out
 
 
@@ -100,23 +221,94 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
-def _group_cluster_ids(group: _TopicGroup) -> set[str]:
-    ids = {str(cid) for cid in group.cluster_ids}
-    if ids:
-        return ids
-    return {f"raw:{item.id}" for item in group.items}
+def _keys_by_prefix(keys: set[str], prefix: str) -> set[str]:
+    return {k[len(prefix) :] for k in keys if k.startswith(prefix)}
+
+
+def stories_overlap(a: set[str], b: set[str]) -> bool:
+    """True when two topics look like the same story (clusters/URLs/titles)."""
+    if not a or not b:
+        return False
+    # Any shared article URL → same story.
+    if _keys_by_prefix(a, "url:") & _keys_by_prefix(b, "url:"):
+        return True
+    cluster_a = {k for k in a if k.startswith(("cluster:", "raw:"))}
+    cluster_b = {k for k in b if k.startswith(("cluster:", "raw:"))}
+    if _jaccard(cluster_a, cluster_b) >= _PICK_OVERLAP_FLOOR:
+        return True
+    # Full fingerprint jaccard (clusters+urls+tokens).
+    if _jaccard(a, b) >= _PICK_OVERLAP_FLOOR:
+        return True
+    tok_a = _keys_by_prefix(a, "tok:")
+    tok_b = _keys_by_prefix(b, "tok:")
+    shared = tok_a & tok_b
+    distinctive = {t for t in shared if t not in _DEAL_MARKERS and len(t) >= 5}
+    # Same named entity + funding/deal language on both sides (EN↔RU Aikido).
+    # Require ≥2 distinctive tokens so generic shared stop-phrases and two
+    # unrelated raises do not collapse together.
+    if len(distinctive) >= 2 and (
+        (shared & _DEAL_MARKERS)
+        or ((tok_a & _DEAL_MARKERS) and (tok_b & _DEAL_MARKERS))
+    ):
+        return True
+    return False
+
+
+def _group_claim_keys(group: _TopicGroup) -> set[str]:
+    ids = {f"cluster:{cid}" for cid in group.cluster_ids}
+    if not ids:
+        ids = {f"raw:{item.id}" for item in group.items}
+    for item in group.items:
+        norm = _normalize_url(item.url)
+        if norm:
+            ids.add(f"url:{norm}")
+    for token in _title_tokens(_best_title(group.items), *group.titles[:8]):
+        ids.add(f"tok:{token}")
+    return ids
 
 
 def claim_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSnapshot:
-    """Mark topic picked so it leaves the editor list and stays out of rebuilds."""
+    """Mark topic picked so it leaves the editor list and stays out of rebuilds.
+
+    Also marks overlapping ACTIVE cards PICKED (same story, other cluster UUIDs)
+    so editors cannot double-gen EN/EU variants of one event.
+    """
     if topic.status == ActiveTopicSnapshotStatus.PICKED:
         raise ValueError("active_topic_already_picked")
     if topic.status != ActiveTopicSnapshotStatus.ACTIVE:
         raise ValueError("active_topic_not_pickable")
     if topic_has_open_theme_job(db, topic.id):
         raise ValueError("active_topic_already_queued")
+
+    keys = member_claim_keys(topic.member_refs, title=topic.title)
+    # Block enqueue when an already-picked/done theme covers the same story.
+    pick_retention = max(
+        DEFAULT_WINDOW_HOURS,
+        int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
+    )
+    claimed = _claimed_story_key_sets(
+        db, since=datetime.now(UTC) - timedelta(hours=pick_retention)
+    )
+    if any(stories_overlap(keys, other) for other in claimed):
+        raise ValueError("active_topic_same_story_already_taken")
+
     topic.status = ActiveTopicSnapshotStatus.PICKED
+    siblings = 0
+    for other in db.scalars(
+        select(ActiveTopicSnapshot).where(
+            ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE,
+            ActiveTopicSnapshot.id != topic.id,
+        )
+    ):
+        other_keys = member_claim_keys(other.member_refs, title=other.title)
+        if stories_overlap(keys, other_keys):
+            other.status = ActiveTopicSnapshotStatus.PICKED
+            siblings += 1
     db.flush()
+    if siblings:
+        logger.info(
+            "active_topic claim id=%s also_picked_siblings=%s", topic.id, siblings
+        )
     return topic
 
 
@@ -132,8 +324,8 @@ def topic_has_open_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
     return row is not None
 
 
-def _claimed_cluster_sets(db: Session, *, since: datetime) -> list[set[str]]:
-    """Cluster sets already taken into work — hide from list and skip on rebuild."""
+def _claimed_story_key_sets(db: Session, *, since: datetime) -> list[set[str]]:
+    """Story fingerprints already taken into work — hide from list / skip rebuild."""
     claimed: list[set[str]] = []
     picked_rows = db.scalars(
         select(ActiveTopicSnapshot).where(
@@ -142,9 +334,9 @@ def _claimed_cluster_sets(db: Session, *, since: datetime) -> list[set[str]]:
         )
     )
     for row in picked_rows:
-        ids = member_cluster_ids(row.member_refs)
-        if ids:
-            claimed.append(ids)
+        keys = member_claim_keys(row.member_refs, title=row.title)
+        if keys:
+            claimed.append(keys)
 
     job_topics = db.scalars(
         select(ActiveTopicSnapshot)
@@ -159,15 +351,15 @@ def _claimed_cluster_sets(db: Session, *, since: datetime) -> list[set[str]]:
         if row.id in seen_topic_ids:
             continue
         seen_topic_ids.add(row.id)
-        ids = member_cluster_ids(row.member_refs)
-        if ids:
-            claimed.append(ids)
+        keys = member_claim_keys(row.member_refs, title=row.title)
+        if keys:
+            claimed.append(keys)
     return claimed
 
 
 def _overlaps_claimed(group_ids: set[str], claimed: list[set[str]]) -> bool:
     for other in claimed:
-        if _jaccard(group_ids, other) >= _PICK_OVERLAP_FLOOR:
+        if stories_overlap(group_ids, other):
             return True
     return False
 
@@ -239,7 +431,7 @@ def build_active_topic_snapshots(
         .values(status=ActiveTopicSnapshotStatus.SUPERSEDED)
     )
 
-    claimed = _claimed_cluster_sets(db, since=pick_since)
+    claimed = _claimed_story_key_sets(db, since=pick_since)
     created: list[ActiveTopicSnapshot] = []
     scored: list[tuple[float, _TopicGroup]] = []
     skipped_picked = 0
@@ -248,7 +440,7 @@ def build_active_topic_snapshots(
         source_count = len(group.source_ids)
         if material_count < min_materials or source_count < min_sources:
             continue
-        if _overlaps_claimed(_group_cluster_ids(group), claimed):
+        if _overlaps_claimed(_group_claim_keys(group), claimed):
             skipped_picked += 1
             continue
         rank = material_count * 1.0 + source_count * 1.5 + group.priority * 0.1
@@ -330,14 +522,14 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
         rows[0].window_hours or DEFAULT_WINDOW_HOURS,
         int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
     )
-    claimed = _claimed_cluster_sets(
+    claimed = _claimed_story_key_sets(
         db, since=datetime.now(UTC) - timedelta(hours=pick_retention)
     )
     visible: list[ActiveTopicSnapshot] = []
     hid = 0
     for row in rows:
-        ids = member_cluster_ids(row.member_refs)
-        if claimed and ids and _overlaps_claimed(ids, claimed):
+        keys = member_claim_keys(row.member_refs, title=row.title)
+        if claimed and keys and _overlaps_claimed(keys, claimed):
             row.status = ActiveTopicSnapshotStatus.PICKED
             hid += 1
             continue

@@ -912,6 +912,7 @@ def integration_enqueue_theme_rewrite(
             "active_topic_already_picked",
             "active_topic_already_queued",
             "active_topic_not_pickable",
+            "active_topic_same_story_already_taken",
         }:
             raise HTTPException(status.HTTP_409_CONFLICT, detail=code) from exc
         raise
