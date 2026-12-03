@@ -47,20 +47,20 @@ def _cfg(**overrides) -> GenerationHoursConfig:
 
 
 def test_weekday_morning_inside_window():
-    # 2026-09-07 is Monday; 06:30 Minsk = 03:30 UTC
-    now = datetime(2026, 9, 7, 3, 30, tzinfo=UTC)
+    # 2026-09-07 is Monday; 08:30 Minsk = 05:30 UTC
+    now = datetime(2026, 9, 7, 5, 30, tzinfo=UTC)
     assert is_within_generation_hours(_cfg(), now=now) is True
 
 
 def test_weekday_evening_outside_window():
-    # Monday 18:00 Minsk = 15:00 UTC — end exclusive
-    now = datetime(2026, 9, 7, 15, 0, tzinfo=UTC)
+    # Monday 17:00 Minsk = 14:00 UTC — end exclusive
+    now = datetime(2026, 9, 7, 14, 0, tzinfo=UTC)
     assert is_within_generation_hours(_cfg(), now=now) is False
 
 
 def test_weekday_before_start_outside():
-    # Monday 05:59 Minsk = 02:59 UTC
-    now = datetime(2026, 9, 7, 2, 59, tzinfo=UTC)
+    # Monday 07:59 Minsk = 04:59 UTC
+    now = datetime(2026, 9, 7, 4, 59, tzinfo=UTC)
     assert is_within_generation_hours(_cfg(), now=now) is False
 
 
@@ -80,17 +80,11 @@ def test_disabled_gate_always_allows():
     assert is_within_generation_hours(_cfg(enabled=False), now=now) is True
 
 
-def test_saturday_inside_default_weekend_window():
-    # Saturday 03:00 Minsk = 00:00 UTC — default weekend 02–09
-    now = datetime(2026, 9, 5, 0, 0, tzinfo=UTC)
+def test_saturday_outside_by_default():
+    # Saturday noon Minsk — weekends disabled in default schedule (manual only).
+    now = datetime(2026, 9, 5, 9, 0, tzinfo=UTC)
     days = default_schedule()
-    assert is_within_generation_hours(_cfg(days=days), now=now) is True
-
-
-def test_saturday_outside_after_nine():
-    # Saturday 09:00 Minsk = 06:00 UTC — end exclusive
-    now = datetime(2026, 9, 5, 6, 0, tzinfo=UTC)
-    days = default_schedule()
+    assert days[5].enabled is False
     assert is_within_generation_hours(_cfg(days=days), now=now) is False
 
 
@@ -98,13 +92,12 @@ def test_load_defaults_when_unseeded(clean_db):
     cfg = load_generation_hours(clean_db)
     assert cfg.enabled is True
     assert cfg.timezone_name == "Europe/Minsk"
-    assert cfg.start_hour == 6
-    assert cfg.end_hour == 18
-    assert cfg.working_days == (0, 1, 2, 3, 4, 5, 6)
-    assert cfg.days[0].start_hour == 6 and cfg.days[0].end_hour == 18
-    assert cfg.days[5].enabled is True
-    assert cfg.days[5].start_hour == 2
-    assert cfg.days[5].end_hour == 9
+    assert cfg.start_hour == 8
+    assert cfg.end_hour == 17
+    assert cfg.working_days == (0, 1, 2, 3, 4)
+    assert cfg.days[0].start_hour == 8 and cfg.days[0].end_hour == 17
+    assert cfg.days[5].enabled is False
+    assert cfg.days[6].enabled is False
     assert cfg.weekend_daily_limit == 25
 
 

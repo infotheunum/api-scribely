@@ -1006,7 +1006,7 @@ Authorization: Bearer <token>
 | `openrouter_auth_failed` | HTTP 401/403, invalid API key | **Alert**, проверить `OPENROUTER_KEY_*` |
 | `openrouter_no_keys_configured` | Ключи пустые в env rewrite | **Alert** |
 | `dispatch_disabled` | `pipeline.dispatch_enabled=false` | Info/alert |
-| `generation_outside_hours` | Вне окна генерации (будни 06:00–18:00 Europe/Minsk по умолчанию); сырьё есть, черновики намеренно не создаются | **Exit quietly**, без alert (как `queue_empty`) |
+| `generation_outside_hours` | Вне окна генерации (будни 08:00–17:00 Europe/Minsk по умолчанию; выходные — ручной режим); сырьё есть, черновики намеренно не создаются | **Exit quietly**, без alert (как `queue_empty`) |
 | `rewrite_unavailable` | gRPC rewrite не отвечает | **Alert**, Railway |
 | `ingestion_disabled` | `pipeline.poll_enabled=false`, нет новых кластеров | Info |
 | `drafts_stuck_drafting` | Черновики есть, но застряли в `drafting` (>10 мин) и не попадают в Export | **Alert**, рестарт worker / compliance |
