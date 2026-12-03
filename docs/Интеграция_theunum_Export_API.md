@@ -906,6 +906,28 @@ Content-Type: application/json
 
 ---
 
+## Актуальная тема (manual dispatch)
+
+Mutex rewrite-режимов и ручной выбор трендов из **своих RSS** Scribely.
+Подробности: `docs/Режим_Curated_Dispatch_Черновик.md`.
+
+| Method | Path | Назначение |
+|--------|------|------------|
+| GET/PUT | `/pipeline/dispatch-mode` | `auto` \| `manual` (без двойной LLM-нагрузки) |
+| GET | `/pipeline/active-topics` | Снимок трендов + `material_count` / `source_count` |
+| POST | `/pipeline/active-topics/rebuild` | Пересобрать снимок сейчас |
+| POST | `/pipeline/theme-rewrite` | Поставить тему в очередь (409 если mode=auto) |
+| GET/DELETE | `/pipeline/theme-rewrite` | Список / cancel queued jobs |
+
+В карточках Export (`GET /drafts`) поля:
+
+- `generation_mode`: `auto` \| `manual`
+- `generation_meta`: JSON (topic/job ids для manual)
+
+Фильтр: `GET /drafts?generation_mode=manual`.
+
+---
+
 ## GET `/status`
 
 Отдельный endpoint для мониторинга (можно вызывать раз в N минут вместо чтения `meta` из GET drafts).

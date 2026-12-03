@@ -14,7 +14,7 @@ from common.tracing import get_trace_id
 from db.enums import DraftStatus, RejectReason
 from db.models import AuditLog, Draft, NewsCluster, RawItem, User
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
@@ -80,9 +80,13 @@ class DraftSummary(BaseModel):
     updated_at: datetime
     content_generated_at: datetime
     version: int
+    generation_mode: str = "auto"
+    generation_meta: dict = Field(default_factory=dict)
 
     @classmethod
     def from_model(cls, draft: Draft) -> DraftSummary:
+        mode = getattr(draft, "generation_mode", None)
+        mode_value = mode.value if hasattr(mode, "value") else (mode or "auto")
         return cls(
             id=str(draft.id),
             status=draft.status,
@@ -101,6 +105,8 @@ class DraftSummary(BaseModel):
             updated_at=draft.updated_at,
             content_generated_at=draft.content_generated_at,
             version=draft.version,
+            generation_mode=str(mode_value or "auto"),
+            generation_meta=dict(getattr(draft, "generation_meta", None) or {}),
         )
 
 

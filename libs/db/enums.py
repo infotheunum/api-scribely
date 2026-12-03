@@ -107,3 +107,31 @@ class QuarantineReason(enum.StrEnum):
     PROMOTIONAL_OR_PARTNER = "promotional_or_partner"
     FACTUAL_VERIFICATION_FAILED = "factual_verification_failed"
     EDITORIAL_NEAR_DUPLICATE = "editorial_near_duplicate"
+
+
+class GenerationMode(enum.StrEnum):
+    """How a draft was produced — auto dispatch vs Актуальная тема pick."""
+
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class DispatchMode(enum.StrEnum):
+    """Worker rewrite mutex — only one LLM generation contour at a time."""
+
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class ActiveTopicSnapshotStatus(enum.StrEnum):
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+
+
+class ThemeRewriteJobStatus(enum.StrEnum):
+    QUEUED = "queued"
+    IN_FLIGHT = "in_flight"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"

@@ -152,17 +152,46 @@ def _run_compliance_tick() -> None:
 
 def _run_dispatch_tick() -> None:
     """Keep slow LLM calls independent from RSS polling and classification."""
+    from common.dispatch_mode import is_auto_dispatch, is_manual_dispatch
     from worker_app.dispatch.pipeline import run_dispatch_cycle
+    from worker_app.dispatch.theme_pipeline import run_theme_rewrite_cycle
 
     _heartbeat()
     session = new_session()
     try:
         if _stage_enabled(session, "dispatch"):
-            stats = run_dispatch_cycle(session)
-            if stats["dispatched"] or stats["failed"]:
-                logger.info("dispatch tick: %s", stats)
+            if is_auto_dispatch(session):
+                stats = run_dispatch_cycle(session)
+                if stats.get("dispatched") or stats.get("failed"):
+                    logger.info("dispatch tick: %s", stats)
+            elif is_manual_dispatch(session):
+                stats = run_theme_rewrite_cycle(session)
+                if stats.get("dispatched") or stats.get("failed"):
+                    logger.info("theme rewrite tick: %s", stats)
     except Exception:
         logger.exception("dispatch tick failed unexpectedly")
+    finally:
+        session.close()
+
+
+def _run_active_topics_tick() -> None:
+    """Hourly Актуальная тема snapshot — only in manual dispatch mode."""
+    from common.active_topics import build_active_topic_snapshots
+    from common.dispatch_mode import is_manual_dispatch
+
+    _heartbeat()
+    session = new_session()
+    try:
+        if not is_manual_dispatch(session):
+            return
+        if not generation_allowed(session):
+            return
+        rows = build_active_topic_snapshots(session)
+        session.commit()
+        logger.info("active_topics tick: built=%s", len(rows))
+    except Exception:
+        session.rollback()
+        logger.exception("active_topics tick failed unexpectedly")
     finally:
         session.close()
 
@@ -213,5 +242,16 @@ def build_scheduler() -> BackgroundScheduler:
         "interval",
         hours=1,
         id="theunum_categories_sync",
+    )
+    # Актуальная тема: top of each hour 08–20 Europe/Minsk.
+    scheduler.add_job(
+        _run_active_topics_tick,
+        "cron",
+        minute=0,
+        hour="8-20",
+        timezone="Europe/Minsk",
+        id="active_topics_hourly",
+        max_instances=1,
+        coalesce=True,
     )
     return scheduler
