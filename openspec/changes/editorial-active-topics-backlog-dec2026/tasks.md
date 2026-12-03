@@ -2,16 +2,17 @@
 
 ## Wave A — UX gaps (быстрые wins)
 
-- [ ] **A1.** M2M: return topic to ACTIVE after failed/cancelled job + Admin
+- [x] **A1.** M2M: return topic to ACTIVE after failed/cancelled job + Admin
       кнопки «Вернуть в список» / «Повторить» на failed jobs
       (`active_topics` + `theme_pipeline` + `[admin]` ActiveTopicsPage)
-- [ ] **A2.** `[admin]` Порядок меню News: Статьи → Черновики AI →
-      Актуальная тема (`AdminSidebar.tsx`)
-- [ ] **A3.** Убрать `gpt-4o-mini` из `manual_llm_catalog`; default
+      — api-scribely #328, api.theunum.io #2048, admin #1581
+- [x] **A2.** `[admin]` Порядок меню News: Статьи → Черновики AI →
+      Актуальная тема (`AdminSidebar.tsx`) — admin #1580
+- [x] **A3.** Убрать `gpt-4o-mini` из `manual_llm_catalog`; default
       `gpt-4.1-mini`; legacy map; тесты catalog; `[admin]` убедиться что
-      селект подхватывает новый default
-- [ ] **A4.** Проверить manual rebuild UX (статус/ошибка); только polish
-      если дыры
+      селект подхватывает новый default — api-scribely #327
+- [x] **A4.** Проверить manual rebuild UX (статус/ошибка); только polish
+      если дыры — ok as-is (spinner + live toast), polish не нужен
 
 ## Wave B — RU titles
 
