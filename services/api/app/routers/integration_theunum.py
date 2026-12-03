@@ -17,7 +17,16 @@ from common.integration_export_settings import (
 from common.rewrite_body_format import body_to_html
 from common.tracing import get_trace_id
 from db.models import AuditLog, Draft, DraftExportLog, NewsCluster, RawItem
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    status,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -815,30 +824,41 @@ def integration_list_active_topics(db: Session = Depends(get_db)) -> ActiveTopic
     )
 
 
-@router.post("/pipeline/active-topics/rebuild", response_model=ActiveTopicsOut)
-def integration_rebuild_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
-    from common.active_topics import build_active_topic_snapshots, list_active_topics
+class ActiveTopicsRebuildStartedOut(BaseModel):
+    status: str = "started"
+    mode: str
+    message: str = "active_topics_rebuild_started"
+
+
+def _run_active_topics_rebuild_job() -> None:
+    from api_app.db import new_session
+    from common.active_topics_rebuild import run_active_topics_rebuild
+
+    session = new_session()
+    try:
+        run_active_topics_rebuild(session)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+@router.post(
+    "/pipeline/active-topics/rebuild",
+    response_model=ActiveTopicsRebuildStartedOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def integration_rebuild_active_topics(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> ActiveTopicsRebuildStartedOut:
+    """Kick off rebuild asynchronously — Unum listens for webhook when ready."""
     from common.dispatch_mode import get_dispatch_mode
 
-    build_active_topic_snapshots(db)
-    db.commit()
-    built_at, window_hours, rows = list_active_topics(db)
-    return ActiveTopicsOut(
-        built_at=built_at,
-        window_hours=window_hours,
-        mode=get_dispatch_mode(db).value,
-        items=[
-            ActiveTopicItemOut(
-                id=str(row.id),
-                title=row.title,
-                material_count=row.material_count,
-                source_count=row.source_count,
-                score=float(row.score),
-                headlines=list(row.headlines or []),
-            )
-            for row in rows
-        ],
-    )
+    mode = get_dispatch_mode(db).value
+    background_tasks.add_task(_run_active_topics_rebuild_job)
+    return ActiveTopicsRebuildStartedOut(status="started", mode=mode)
 
 
 @router.get("/pipeline/manual-models")

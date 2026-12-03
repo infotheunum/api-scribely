@@ -176,7 +176,7 @@ def _run_dispatch_tick() -> None:
 
 def _run_active_topics_tick() -> None:
     """Hourly Актуальная тема snapshot — only in manual dispatch mode."""
-    from common.active_topics import build_active_topic_snapshots
+    from common.active_topics_rebuild import run_active_topics_rebuild
     from common.dispatch_mode import is_manual_dispatch
 
     _heartbeat()
@@ -186,9 +186,8 @@ def _run_active_topics_tick() -> None:
             return
         if not generation_allowed(session):
             return
-        rows = build_active_topic_snapshots(session)
-        session.commit()
-        logger.info("active_topics tick: built=%s", len(rows))
+        stats = run_active_topics_rebuild(session)
+        logger.info("active_topics tick: built=%s", stats.get("built_rows"))
     except Exception:
         session.rollback()
         logger.exception("active_topics tick failed unexpectedly")
