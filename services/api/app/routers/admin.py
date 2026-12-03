@@ -20,7 +20,7 @@ from db.models import (
     Topic,
     User,
 )
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -875,6 +875,97 @@ def _dispatch_pacing_payload(db: Session) -> dict[str, int]:
 def get_dispatch_pacing(db: Session = Depends(get_db)) -> DispatchPacingOut:
     """Hourly draft cap + freshness window (ТЗ §4.21 runtime knobs)."""
     return DispatchPacingOut(**_dispatch_pacing_payload(db))
+
+
+class ActiveTopicItemOut(BaseModel):
+    id: str
+    title: str
+    material_count: int
+    source_count: int
+    score: float
+    headlines: list[str] = Field(default_factory=list)
+
+
+class ActiveTopicsOut(BaseModel):
+    built_at: datetime | None
+    window_hours: int
+    mode: str
+    items: list[ActiveTopicItemOut]
+
+
+class ActiveTopicsRebuildStartedOut(BaseModel):
+    status: str = "started"
+    mode: str
+    message: str = "active_topics_rebuild_started"
+
+
+def _active_topics_payload(db: Session) -> ActiveTopicsOut:
+    from common.active_topics import list_active_topics
+    from common.dispatch_mode import get_dispatch_mode
+
+    built_at, window_hours, rows = list_active_topics(db)
+    return ActiveTopicsOut(
+        built_at=built_at,
+        window_hours=window_hours,
+        mode=get_dispatch_mode(db).value,
+        items=[
+            ActiveTopicItemOut(
+                id=str(row.id),
+                title=row.title,
+                material_count=row.material_count,
+                source_count=row.source_count,
+                score=float(row.score),
+                headlines=list(row.headlines or []),
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.get("/pipeline/active-topics", response_model=ActiveTopicsOut)
+def get_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
+    """Alias of M2M GET /integrations/.../pipeline/active-topics for Unum admin token."""
+    return _active_topics_payload(db)
+
+
+def _run_active_topics_rebuild_job() -> None:
+    from api_app.db import new_session
+    from common.active_topics_rebuild import run_active_topics_rebuild
+
+    session = new_session()
+    try:
+        run_active_topics_rebuild(session)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+@router.post(
+    "/pipeline/active-topics/rebuild",
+    response_model=ActiveTopicsRebuildStartedOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def rebuild_active_topics(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("admin")),
+) -> ActiveTopicsRebuildStartedOut:
+    """Start rebuild in background; Unum gets realtime when snapshot is ready."""
+    from common.dispatch_mode import get_dispatch_mode
+
+    mode = get_dispatch_mode(db).value
+    background_tasks.add_task(_run_active_topics_rebuild_job)
+    _audit(
+        db,
+        user,
+        action="admin_update",
+        entity_type="ActiveTopicSnapshot",
+        entity_id="pipeline.active_topics",
+        details={"status": "started", "mode": mode},
+    )
+    return ActiveTopicsRebuildStartedOut(status="started", mode=mode)
 
 
 @router.put("/pipeline/dispatch-pacing", response_model=DispatchPacingOut)
