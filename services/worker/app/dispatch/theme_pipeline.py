@@ -128,11 +128,15 @@ def enqueue_theme_rewrite(
     llm_model: str | None = None,
     reasoning_effort: str | None = None,
 ) -> ThemeRewriteJob:
+    from common.active_topics import claim_active_topic
+
     topic = db.get(ActiveTopicSnapshot, active_topic_id)
     if topic is None:
         raise ValueError("active_topic_not_found")
     if not topic.member_refs:
         raise ValueError("active_topic_empty")
+    # Hide from the pick list immediately; blocks double-gen of the same card.
+    claim_active_topic(db, topic)
     job = ThemeRewriteJob(
         id=uuid.uuid4(),
         active_topic_id=topic.id,
