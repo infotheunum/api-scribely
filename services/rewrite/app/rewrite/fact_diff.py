@@ -128,7 +128,27 @@ _PLACE_ALIASES: tuple[tuple[str, str], ...] = (
     ("united states", "соединенные штаты"),
     ("wall street journal", "уолл-стрит джорнал"),
     ("european central bank", "европейский центральный банк"),
+    ("national security agency", "национальное агентство безопасности"),
+    ("cybersecurity and infrastructure security agency", "агентство по кибербезопасности"),
 )
+
+# Known agency/org acronyms: EN form → acceptable rewrite surface forms (RU+EN).
+_ORG_ACRONYM_ALIASES: dict[str, frozenset[str]] = {
+    "nsa": frozenset({"nsa", "анб", "anb"}),
+    "cisa": frozenset({"cisa", "сиса"}),
+    "nist": frozenset({"nist", "нист"}),
+    "fbi": frozenset({"fbi", "фбр"}),
+    "sec": frozenset({"sec", "сек"}),
+    "fed": frozenset({"fed", "фрс"}),
+    "ecb": frozenset({"ecb", "ецб"}),
+    "imf": frozenset({"imf", "мвф"}),
+    "nato": frozenset({"nato", "нато"}),
+    "oncd": frozenset({"oncd"}),
+}
+
+_WHO_FACT_RE = re.compile(r"^-\s*\[who\]\s*(.+)$", re.I | re.M)
+_WHEN_FACT_RE = re.compile(r"^-\s*\[when\]\s*(.+)$", re.I | re.M)
+_NUMBER_FACT_RE = re.compile(r"^-\s*\[number\]\s*(.+)$", re.I | re.M)
 
 # Collective roles are never required person anchors (closed linguistic class).
 _GENERIC_ROLES = frozenset(
@@ -175,7 +195,6 @@ _DIRECTION_PAIRS: tuple[tuple[str, str], ...] = (
 
 _NAME_EN_RE = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _NAME_RU_RE = re.compile(r"\b([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)+)\b")
-_WHO_FACT_RE = re.compile(r"^-\s*\[who\]\s*(.+)$", re.I | re.M)
 
 # Outlet / geography strings that Title-Case extractors misread as people.
 _STOP_NAMES = frozenset(
@@ -511,6 +530,67 @@ def extract_required_who_names(facts_text: str = "") -> list[str]:
     return names
 
 
+def _dedupe_date_hits(hits: list[_DateHit]) -> list[_DateHit]:
+    seen: set[str] = set()
+    out: list[_DateHit] = []
+    for hit in hits:
+        if hit.key in seen:
+            continue
+        seen.add(hit.key)
+        out.append(hit)
+    return out
+
+
+def _dedupe_number_hits(hits: list[_NumberHit]) -> list[_NumberHit]:
+    seen: set[tuple[float, str]] = set()
+    out: list[_NumberHit] = []
+    for hit in hits:
+        key = (round(hit.value, 8), hit.kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(hit)
+    return out
+
+
+def extract_required_dates(facts_text: str = "", fallback_corpus: str = "") -> list[_DateHit]:
+    """Must-keep dates: enrichment ``[when]`` when present; else corpus minus bare months.
+
+    Bare month tokens («May», «September») inside quotes are background noise and
+    must not become missing-date findings on a RU rewrite.
+    """
+    when_chunks = [m.group(1).strip() for m in _WHEN_FACT_RE.finditer(facts_text or "")]
+    if not when_chunks:
+        when_chunks = [m.group(1).strip() for m in _WHEN_FACT_RE.finditer(fallback_corpus or "")]
+    if when_chunks:
+        hits: list[_DateHit] = []
+        for chunk in when_chunks:
+            hits.extend(extract_dates(chunk))
+        return _dedupe_date_hits(hits)
+    return [
+        hit
+        for hit in extract_dates(fallback_corpus)
+        if not (hit.day is None and hit.year is None)
+    ]
+
+
+def extract_required_numbers(facts_text: str = "", fallback_corpus: str = "") -> list[_NumberHit]:
+    """Must-keep figures: enrichment ``[number]`` when tagged; else full corpus parse.
+
+    Quote bodies often repeat Glassnode/etc. colour — those must not become
+    required anchors unless enrichment promoted them to ``[number]``.
+    """
+    number_chunks = [m.group(1).strip() for m in _NUMBER_FACT_RE.finditer(facts_text or "")]
+    if not number_chunks:
+        number_chunks = [m.group(1).strip() for m in _NUMBER_FACT_RE.finditer(fallback_corpus or "")]
+    if number_chunks:
+        hits: list[_NumberHit] = []
+        for chunk in number_chunks:
+            hits.extend(extract_numbers(chunk))
+        return _dedupe_number_hits(hits)
+    return extract_numbers(fallback_corpus)
+
+
 def extract_names(text: str, facts_text: str = "") -> list[str]:
     """Allow-list names for invented checks (body Title-Case + who heads)."""
     names: list[str] = []
@@ -591,8 +671,10 @@ def _fold_name(value: str) -> str:
         text = text.replace(src, dst)
     text = text.translate(_CYR_SINGLE)
     # EN phonetic approximations toward RU news transliteration.
+    # hew/ew before th→t so Matthew→mattyu ≈ Мэттью→mettyu.
     text = (
-        text.replace("kh", "h")
+        text.replace("hew", "yu")
+        .replace("kh", "h")
         .replace("th", "t")
         .replace("ph", "f")
         .replace("oo", "u")
@@ -600,10 +682,57 @@ def _fold_name(value: str) -> str:
         .replace("ie", "i")
         .replace("ck", "k")
     )
+    text = re.sub(r"ew\b", "yu", text)
+    text = re.sub(r"ce\b", "s", text)  # Prince→prins ≈ Принс
     text = re.sub(r"\bc", "k", text)
     text = re.sub(r"\bw", "v", text)
     text = re.sub(r"[^a-z0-9]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _name_match_core(name: str) -> str:
+    """Strip titles / U.S. / parenthetical acronyms for org/person compare."""
+    core = re.sub(r"\([^)]*\)", " ", name or "")
+    core = re.sub(r"^(?:the|a|an)\s+", "", core.strip(), flags=re.I)
+    core = re.sub(r"\bu\.?\s*s\.?\b\.?", " ", core, flags=re.I)
+    return _strip_noise(core)
+
+
+def _acronyms_from_name(name: str) -> list[str]:
+    """Pull NSA from «… Agency (NSA)» or bare «The NSA» / «АНБ»."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"\(([A-Za-zА-ЯЁа-яё]{2,8})\)", name or ""):
+        token = match.group(1)
+        key = token.casefold()
+        if key not in seen:
+            seen.add(key)
+            found.append(token)
+    core = _name_match_core(name)
+    # Bare acronym who-facts: «The NSA», «АНБ».
+    if core and re.fullmatch(r"[A-Za-zА-ЯЁа-яё]{2,8}", core):
+        key = core.casefold()
+        if key not in seen:
+            seen.add(key)
+            found.append(core)
+    return found
+
+
+def _acronym_covered_in_rewrite(name: str, rewrite_text: str) -> bool:
+    rew_cf = (rewrite_text or "").casefold()
+    folded_rewrite = _fold_name(rewrite_text)
+    if not rew_cf:
+        return False
+    for acr in _acronyms_from_name(name):
+        key = acr.casefold()
+        aliases = _ORG_ACRONYM_ALIASES.get(key, frozenset({key}))
+        for alias in aliases:
+            if alias.casefold() in rew_cf:
+                return True
+            folded = _fold_name(alias)
+            if folded and folded in folded_rewrite:
+                return True
+    return False
 
 
 def _name_tokens(folded: str) -> list[str]:
@@ -615,7 +744,12 @@ def _token_fuzzy_ok(a: str, b: str) -> bool:
         return False
     if a == b:
         return True
-    threshold = _NAME_FUZZY_SHORT if min(len(a), len(b)) <= 4 else _NAME_FUZZY_TOKEN
+    # Surnames like Prince↔Prins land ~73 after fold; keep short threshold for them.
+    threshold = (
+        _NAME_FUZZY_SHORT
+        if min(len(a), len(b)) <= 6
+        else _NAME_FUZZY_TOKEN
+    )
     return fuzz.ratio(a, b) >= threshold
 
 
@@ -625,8 +759,10 @@ def names_fuzzy_match(left: str, right: str) -> bool:
         return False
     if left.casefold() == right.casefold():
         return True
-    a = _fold_name(left)
-    b = _fold_name(right)
+    left_core = _name_match_core(left) or left
+    right_core = _name_match_core(right) or right
+    a = _fold_name(left_core)
+    b = _fold_name(right_core)
     if not a or not b:
         return False
     if a == b:
@@ -654,21 +790,29 @@ def name_covered_in_rewrite(name: str, rewrite_names: list[str], rewrite_text: s
     # Non-Latin source names (Arabic who-facts) cannot block a RU rewrite.
     if _is_non_latin_script_name(name):
         return True
+    rew_cf = rewrite_text.casefold()
     needle = name.casefold()
-    if needle in rewrite_text.casefold():
+    if needle in rew_cf:
         return True
+    if _acronym_covered_in_rewrite(name, rewrite_text):
+        return True
+    core = _name_match_core(name)
     folded_rewrite = _fold_name(rewrite_text)
+    folded_core = _fold_name(core) if core else ""
+    if folded_core and folded_core in folded_rewrite:
+        return True
+    core_cf = (core or name).casefold()
     for en, ru in _PLACE_ALIASES:
-        if needle == en or _fold_name(name) == _fold_name(en):
-            if ru in rewrite_text.casefold() or _fold_name(ru) in folded_rewrite:
+        if needle == en or core_cf == en or en in core_cf or en in needle:
+            if ru in rew_cf or _fold_name(ru) in folded_rewrite:
                 return True
     for other in rewrite_names:
-        if names_fuzzy_match(name, other):
+        if names_fuzzy_match(name, other) or (core and names_fuzzy_match(core, other)):
             return True
-    tokens = name.split()
+    tokens = (core or name).split()
     if tokens:
         last = tokens[-1].casefold()
-        if last in rewrite_text.casefold():
+        if last in rew_cf:
             return True
         folded_last = _fold_name(tokens[-1])
         for other in rewrite_names:
@@ -687,19 +831,22 @@ def name_supported_by_source(name: str, source_names: list[str], source_text: st
         return True
     if name.casefold() in source_text.casefold():
         return True
-    folded_name = _fold_name(name)
+    if _acronym_covered_in_rewrite(name, source_text):
+        return True
+    folded_name = _fold_name(_name_match_core(name) or name)
     folded_source = _fold_name(source_text)
+    src_cf = source_text.casefold()
     for en, ru in _PLACE_ALIASES:
-        if folded_name in _fold_name(ru) or folded_name in _fold_name(en):
+        if folded_name in _fold_name(ru) or folded_name in _fold_name(en) or en in name.casefold():
             if _fold_name(en) in folded_source or _fold_name(ru) in folded_source:
                 return True
-            if en in source_text.casefold() or ru in source_text.casefold():
+            if en in src_cf or ru in src_cf:
                 return True
     for other in source_names:
         if names_fuzzy_match(name, other):
             return True
-    tokens = name.split()
-    if tokens and tokens[-1].casefold() in source_text.casefold():
+    tokens = (_name_match_core(name) or name).split()
+    if tokens and tokens[-1].casefold() in src_cf:
         return True
     folded_last = _fold_name(tokens[-1]) if tokens else ""
     if folded_last and folded_last in folded_source:
@@ -888,9 +1035,10 @@ def compare_facts(
     figure from every wire story in a ~2k rewrite.
     """
     required_corpus = (required_text or "").strip() or source_text
-    # Missing / distorted: numbers/dates from critical corpus; names only [who].
-    req_numbers = extract_numbers(required_corpus)
-    req_dates = extract_dates(required_corpus)
+    # Missing numbers/dates: prefer [number]/[when] tags inside the critical
+    # corpus (quality_gate_required_facts). Names stay [who] from full facts.
+    req_numbers = extract_required_numbers(required_corpus, required_corpus)
+    req_dates = extract_required_dates(required_corpus, required_corpus)
     req_names = extract_required_who_names(facts_text)
     # Invented: anything in the rewrite must appear somewhere in the sources.
     src_numbers = extract_numbers(source_text)
