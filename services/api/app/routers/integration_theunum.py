@@ -982,18 +982,27 @@ def integration_cancel_theme_rewrite(
 ) -> dict:
     from datetime import UTC
 
+    from common.theunum_theme_webhook import notify_theme_rewrite
     from db.enums import ThemeRewriteJobStatus
     from db.models import ThemeRewriteJob
 
+    cancellable = {
+        ThemeRewriteJobStatus.QUEUED,
+        ThemeRewriteJobStatus.IN_FLIGHT,
+    }
     cancelled = 0
     now = datetime.now(UTC)
+    notified: list[ThemeRewriteJob] = []
     for job_id in body.job_ids:
         job = db.get(ThemeRewriteJob, job_id)
-        if job is None or job.status != ThemeRewriteJobStatus.QUEUED:
+        if job is None or job.status not in cancellable:
             continue
         job.status = ThemeRewriteJobStatus.CANCELLED
         job.finished_at = now
         job.error = "cancelled_by_api"
         cancelled += 1
+        notified.append(job)
     db.commit()
+    for job in notified:
+        notify_theme_rewrite(job)
     return {"cancelled": cancelled}
