@@ -126,6 +126,55 @@ def test_enqueue_claims_topic_and_rebuild_skips_overlap(clean_db):
     assert listed_after == []
 
 
+def test_list_hides_legacy_active_overlapping_done_job(clean_db):
+    """Pre-claim snapshots stay ACTIVE; list must still hide after a DONE job."""
+    from datetime import UTC, datetime
+
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+
+    sources = _add_sources(clean_db, prefix="legacy")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="legacy", emb=emb)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    old = rows[0]
+    # Simulate pre-fix enqueue: job exists, snapshot never claimed.
+    clean_db.add(
+        ThemeRewriteJob(
+            active_topic_id=old.id,
+            status=ThemeRewriteJobStatus.DONE,
+            title=old.title,
+            queued_at=datetime.now(UTC),
+            finished_at=datetime.now(UTC),
+        )
+    )
+    clean_db.commit()
+
+    # Hourly rebuild would supersede + recreate; leave a fresh ACTIVE twin.
+    twin = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=6,
+        title=old.title,
+        score=old.score,
+        material_count=old.material_count,
+        source_count=old.source_count,
+        headlines=list(old.headlines or []),
+        member_refs=list(old.member_refs or []),
+        status=ActiveTopicSnapshotStatus.ACTIVE,
+    )
+    old.status = ActiveTopicSnapshotStatus.SUPERSEDED
+    clean_db.add(twin)
+    clean_db.commit()
+
+    _, _, listed = list_active_topics(clean_db)
+    clean_db.commit()
+    assert listed == []
+    clean_db.refresh(twin)
+    assert twin.status == ActiveTopicSnapshotStatus.PICKED
+
+
 def test_rebuild_keeps_unrelated_topic_after_pick(clean_db):
     sources_a = _add_sources(clean_db, prefix="ax")
     sources_b = _add_sources(clean_db, prefix="bx")
