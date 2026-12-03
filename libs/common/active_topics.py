@@ -311,6 +311,11 @@ def build_active_topic_snapshots(
 
 
 def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTopicSnapshot]]:
+    """ACTIVE cards for editors — also hide ones that overlap already-taken work.
+
+    Covers legacy rows created before claim-on-enqueue: a DONE/queued job on an
+    older snapshot UUID must still remove the same story from the live list.
+    """
     rows = list(
         db.scalars(
             select(ActiveTopicSnapshot)
@@ -320,4 +325,24 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
     )
     if not rows:
         return None, DEFAULT_WINDOW_HOURS, []
-    return rows[0].built_at, rows[0].window_hours, rows
+
+    pick_retention = max(
+        rows[0].window_hours or DEFAULT_WINDOW_HOURS,
+        int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
+    )
+    claimed = _claimed_cluster_sets(
+        db, since=datetime.now(UTC) - timedelta(hours=pick_retention)
+    )
+    visible: list[ActiveTopicSnapshot] = []
+    hid = 0
+    for row in rows:
+        ids = member_cluster_ids(row.member_refs)
+        if claimed and ids and _overlaps_claimed(ids, claimed):
+            row.status = ActiveTopicSnapshotStatus.PICKED
+            hid += 1
+            continue
+        visible.append(row)
+    if hid:
+        db.flush()
+        logger.info("active_topics list hid_claimed=%s remaining=%s", hid, len(visible))
+    return rows[0].built_at, rows[0].window_hours, visible
