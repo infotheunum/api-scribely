@@ -279,8 +279,7 @@ def list_export_drafts(
     language: str | None = Query(
         None,
         description=(
-            "ru | en | all — locale projection. "
-            "Omit = rewrite.output_locales (default ru-only)."
+            "ru | en | all — locale projection. Omit = rewrite.output_locales (default ru-only)."
         ),
     ),
     generation_mode: str | None = Query(
@@ -328,8 +327,7 @@ def list_export_drafts_today(
     language: str | None = Query(
         None,
         description=(
-            "ru | en | all — locale projection. "
-            "Omit = rewrite.output_locales (default ru-only)."
+            "ru | en | all — locale projection. Omit = rewrite.output_locales (default ru-only)."
         ),
     ),
 ) -> DraftListResponse:
@@ -708,6 +706,15 @@ class ThemeRewriteIn(BaseModel):
     reasoning_effort: str | None = None
 
 
+class ActiveTopicReturnIn(BaseModel):
+    active_topic_id: uuid.UUID
+
+
+class ActiveTopicReturnOut(BaseModel):
+    active_topic_id: str
+    status: str
+
+
 class ThemeRewriteOut(BaseModel):
     job_id: str
     status: str
@@ -861,6 +868,35 @@ def integration_rebuild_active_topics(
     return ActiveTopicsRebuildStartedOut(status="started", mode=mode)
 
 
+@router.post(
+    "/pipeline/active-topics/return",
+    response_model=ActiveTopicReturnOut,
+)
+def integration_return_active_topic(
+    body: ActiveTopicReturnIn,
+    db: Session = Depends(get_db),
+) -> ActiveTopicReturnOut:
+    """PICKED → ACTIVE after failed generation so the card is pickable again."""
+    from common.active_topics import restore_active_topic_to_list
+    from common.dispatch_mode import is_manual_dispatch
+    from db.models import ActiveTopicSnapshot
+
+    if not is_manual_dispatch(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="mode_is_auto")
+    topic = db.get(ActiveTopicSnapshot, body.active_topic_id)
+    if topic is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="active_topic_not_found")
+    try:
+        restore_active_topic_to_list(db, topic)
+    except ValueError as exc:
+        code = str(exc)
+        if code in {"active_topic_not_picked", "active_topic_already_queued"}:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=code) from exc
+        raise
+    db.commit()
+    return ActiveTopicReturnOut(active_topic_id=str(topic.id), status=topic.status)
+
+
 @router.get("/pipeline/manual-models")
 def integration_list_manual_models() -> dict:
     """Allowlist for Актуальная тема model picker (manual mode only in UI)."""
@@ -933,9 +969,112 @@ def integration_enqueue_theme_rewrite(
     from datetime import UTC
     from zoneinfo import ZoneInfo
 
-    start = datetime.now(ZoneInfo("Europe/Minsk")).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    ).astimezone(UTC)
+    start = (
+        datetime.now(ZoneInfo("Europe/Minsk"))
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(UTC)
+    )
+    drafts_today = int(
+        db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
+    )
+    queued_waiting = int(
+        db.scalar(
+            select(func.count())
+            .select_from(ThemeRewriteJob)
+            .where(ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED)
+        )
+        or 0
+    )
+    return ThemeRewriteOut(
+        job_id=str(job.id),
+        status=job.status,
+        title=job.title,
+        llm_model=job.llm_model,
+        reasoning_effort=job.reasoning_effort,
+        meta={
+            "drafts_today": drafts_today,
+            "daily_limit": effective_daily_limit(db),
+            "queued_waiting": queued_waiting,
+            "mode": get_dispatch_mode(db).value,
+        },
+    )
+
+
+@router.post(
+    "/pipeline/theme-rewrite/retry",
+    response_model=ThemeRewriteOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def integration_retry_theme_rewrite(
+    body: ThemeRewriteIn,
+    db: Session = Depends(get_db),
+) -> ThemeRewriteOut:
+    """Re-queue after failed/cancelled/expired without re-claiming the topic."""
+    from common.active_topics import (
+        RETRYABLE_JOB_STATUSES,
+        topic_has_live_theme_job,
+    )
+    from common.dispatch_mode import get_dispatch_mode, is_manual_dispatch
+    from common.generation_hours import effective_daily_limit
+    from common.manual_llm_catalog import resolve_manual_model, resolve_reasoning_effort
+    from db.enums import ActiveTopicSnapshotStatus, ThemeRewriteJobStatus
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+    from sqlalchemy import func
+
+    if not is_manual_dispatch(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="mode_is_auto")
+    topic = db.get(ActiveTopicSnapshot, body.active_topic_id)
+    if topic is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="active_topic_not_found")
+    if not topic.member_refs:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="active_topic_empty")
+    if topic.status != ActiveTopicSnapshotStatus.PICKED:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_not_picked")
+    if topic_has_live_theme_job(db, topic.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_already_queued")
+
+    latest = db.scalar(
+        select(ThemeRewriteJob)
+        .where(ThemeRewriteJob.active_topic_id == topic.id)
+        .order_by(ThemeRewriteJob.queued_at.desc())
+        .limit(1)
+    )
+    if latest is None or latest.status not in RETRYABLE_JOB_STATUSES:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_not_retryable")
+
+    try:
+        manual_model = resolve_manual_model(body.llm_model or latest.llm_model)
+        effort = resolve_reasoning_effort(
+            manual_model,
+            body.reasoning_effort if body.reasoning_effort is not None else latest.reasoning_effort,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    job = ThemeRewriteJob(
+        id=uuid.uuid4(),
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.QUEUED,
+        title=topic.title,
+        angle=body.angle if body.angle is not None else latest.angle,
+        llm_model=manual_model.id,
+        reasoning_effort=effort,
+        queued_by=body.queued_by,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    from datetime import UTC
+    from zoneinfo import ZoneInfo
+
+    start = (
+        datetime.now(ZoneInfo("Europe/Minsk"))
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(UTC)
+    )
     drafts_today = int(
         db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
     )
@@ -980,9 +1119,11 @@ def integration_list_theme_rewrite(
     if status_filter:
         stmt = stmt.where(ThemeRewriteJob.status.in_(status_filter))
     rows = list(db.scalars(stmt))
-    start = datetime.now(ZoneInfo("Europe/Minsk")).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    ).astimezone(UTC)
+    start = (
+        datetime.now(ZoneInfo("Europe/Minsk"))
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(UTC)
+    )
     drafts_today = int(
         db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
     )

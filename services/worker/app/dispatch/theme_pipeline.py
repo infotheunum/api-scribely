@@ -18,6 +18,7 @@ from common.theunum_theme_webhook import notify_theme_rewrite
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
 from db.app_settings import get_setting
 from db.enums import (
+    ActiveTopicSnapshotStatus,
     GenerationMode,
     SourceTier,
     SourceType,
@@ -57,9 +58,7 @@ THEME_MIN_SOURCE_CHARS = SPARSE_SOURCE_CHARS
 THEME_GRPC_TIMEOUT_SEC = 600.0
 
 
-def _resolve_theme_article_body(
-    *, url: str, body: str, is_full_text: bool
-) -> tuple[str, bool]:
+def _resolve_theme_article_body(*, url: str, body: str, is_full_text: bool) -> tuple[str, bool]:
     """Prefer stored full text; otherwise fetch the article page before rewrite."""
     text = (body or "").strip()
     if is_full_text and len(text) >= THEME_MIN_SOURCE_CHARS:
@@ -212,6 +211,58 @@ def enqueue_theme_rewrite(
     return job
 
 
+def enqueue_theme_rewrite_retry(
+    db: Session,
+    *,
+    active_topic_id: uuid.UUID,
+    angle: str | None = None,
+    queued_by: str | None = None,
+    llm_model: str | None = None,
+    reasoning_effort: str | None = None,
+) -> ThemeRewriteJob:
+    """Re-queue after failed/cancelled/expired — topic stays PICKED (no claim)."""
+    from common.active_topics import (
+        RETRYABLE_JOB_STATUSES,
+        topic_has_live_theme_job,
+    )
+
+    topic = db.get(ActiveTopicSnapshot, active_topic_id)
+    if topic is None:
+        raise ValueError("active_topic_not_found")
+    if not topic.member_refs:
+        raise ValueError("active_topic_empty")
+    if topic.status != ActiveTopicSnapshotStatus.PICKED:
+        raise ValueError("active_topic_not_picked")
+    if topic_has_live_theme_job(db, topic.id):
+        raise ValueError("active_topic_already_queued")
+
+    latest = db.scalar(
+        select(ThemeRewriteJob)
+        .where(ThemeRewriteJob.active_topic_id == topic.id)
+        .order_by(ThemeRewriteJob.queued_at.desc())
+        .limit(1)
+    )
+    if latest is None or latest.status not in RETRYABLE_JOB_STATUSES:
+        raise ValueError("active_topic_not_retryable")
+
+    job = ThemeRewriteJob(
+        id=uuid.uuid4(),
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.QUEUED,
+        title=topic.title,
+        angle=angle if angle is not None else latest.angle,
+        llm_model=llm_model if llm_model is not None else latest.llm_model,
+        reasoning_effort=(
+            reasoning_effort if reasoning_effort is not None else latest.reasoning_effort
+        ),
+        queued_by=queued_by,
+        queued_at=datetime.now(UTC),
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
 def _materialize_cluster_for_job(
     db: Session, job: ThemeRewriteJob, topic: ActiveTopicSnapshot
 ) -> NewsCluster:
@@ -240,9 +291,7 @@ def _materialize_cluster_for_job(
         body = (original.body if original else "") or ""
         language = (original.language if original else ref.get("language")) or "en"
         was_full = bool(original.is_full_text) if original else len(body) > 500
-        body, is_full = _resolve_theme_article_body(
-            url=url, body=body, is_full_text=was_full
-        )
+        body, is_full = _resolve_theme_article_body(url=url, body=body, is_full_text=was_full)
         item = RawItem(
             source_id=manual.id,
             external_id=f"theme-{job.id}-{raw_id or uuid.uuid4()}",
@@ -267,9 +316,7 @@ def _materialize_cluster_for_job(
     assert cluster is not None
     total_chars = sum(len((item.body or "").strip()) for item in cluster.raw_items)
     if total_chars < THEME_MIN_SOURCE_CHARS:
-        raise ValueError(
-            f"theme_sources_too_thin:{total_chars}<{THEME_MIN_SOURCE_CHARS}"
-        )
+        raise ValueError(f"theme_sources_too_thin:{total_chars}<{THEME_MIN_SOURCE_CHARS}")
     logger.info(
         "theme materialize job=%s materials=%s source_chars=%s",
         job.id,
@@ -370,15 +417,9 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 from worker_app.dispatch.pipeline import _persist_cluster_context
 
                 _persist_cluster_context(db, cluster.id, enrich_resp.context)
-                if (
-                    enrich_resp.context.political_core
-                    or enrich_resp.context.promotional_or_partner
-                ):
+                if enrich_resp.context.political_core or enrich_resp.context.promotional_or_partner:
                     job.status = ThemeRewriteJobStatus.FAILED
-                    job.error = (
-                        enrich_resp.context.exclusion_evidence
-                        or "excluded_by_enrich_flags"
-                    )
+                    job.error = enrich_resp.context.exclusion_evidence or "excluded_by_enrich_flags"
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
