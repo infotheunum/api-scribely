@@ -695,6 +695,8 @@ class ThemeRewriteIn(BaseModel):
     active_topic_id: uuid.UUID
     angle: str | None = None
     queued_by: str | None = None
+    llm_model: str | None = None
+    reasoning_effort: str | None = None
 
 
 class ThemeRewriteOut(BaseModel):
@@ -702,6 +704,10 @@ class ThemeRewriteOut(BaseModel):
     status: str
     generation_mode: str = "manual"
     title: str = ""
+    draft_id: str | None = None
+    error: str | None = None
+    llm_model: str | None = None
+    reasoning_effort: str | None = None
     meta: dict = Field(default_factory=dict)
 
 
@@ -835,6 +841,14 @@ def integration_rebuild_active_topics(db: Session = Depends(get_db)) -> ActiveTo
     )
 
 
+@router.get("/pipeline/manual-models")
+def integration_list_manual_models() -> dict:
+    """Allowlist for Актуальная тема model picker (manual mode only in UI)."""
+    from common.manual_llm_catalog import catalog_payload
+
+    return catalog_payload()
+
+
 @router.post(
     "/pipeline/theme-rewrite",
     response_model=ThemeRewriteOut,
@@ -846,6 +860,7 @@ def integration_enqueue_theme_rewrite(
 ) -> ThemeRewriteOut:
     from common.dispatch_mode import get_dispatch_mode, is_manual_dispatch
     from common.generation_hours import effective_daily_limit
+    from common.manual_llm_catalog import resolve_manual_model, resolve_reasoning_effort
     from db.enums import ThemeRewriteJobStatus
     from db.models import ActiveTopicSnapshot, ThemeRewriteJob
     from sqlalchemy import func
@@ -858,12 +873,23 @@ def integration_enqueue_theme_rewrite(
     if not topic.member_refs:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="active_topic_empty")
 
+    try:
+        manual_model = resolve_manual_model(body.llm_model)
+        effort = resolve_reasoning_effort(manual_model, body.reasoning_effort)
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
     job = ThemeRewriteJob(
         id=uuid.uuid4(),
         active_topic_id=topic.id,
         status=ThemeRewriteJobStatus.QUEUED,
         title=topic.title,
         angle=body.angle,
+        llm_model=manual_model.id,
+        reasoning_effort=effort,
         queued_by=body.queued_by,
     )
     db.add(job)
@@ -890,6 +916,8 @@ def integration_enqueue_theme_rewrite(
         job_id=str(job.id),
         status=job.status,
         title=job.title,
+        llm_model=job.llm_model,
+        reasoning_effort=job.reasoning_effort,
         meta={
             "drafts_today": drafts_today,
             "daily_limit": effective_daily_limit(db),
@@ -916,6 +944,10 @@ def integration_list_theme_rewrite(
                 job_id=str(row.id),
                 status=row.status,
                 title=row.title or "",
+                draft_id=str(row.draft_id) if row.draft_id else None,
+                error=row.error,
+                llm_model=row.llm_model,
+                reasoning_effort=row.reasoning_effort,
                 meta={"active_topic_id": str(row.active_topic_id), "angle": row.angle},
             )
             for row in rows

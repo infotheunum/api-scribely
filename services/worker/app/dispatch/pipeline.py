@@ -425,7 +425,7 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
                         context=enrich_resp.context, trace_id=trace_id
                     )
                 )
-                _persist_draft(
+                draft = _persist_draft(
                     db,
                     cluster,
                     rewrite_resp.draft,
@@ -439,6 +439,9 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
                 dispatched += 1
                 record_manual_burst_draft(db)
                 db.commit()
+                from common.theunum_draft_webhook import notify_draft_ready
+
+                notify_draft_ready(draft)
             except grpc.RpcError as exc:
                 db.rollback()
                 details = exc.details() or str(exc)

@@ -583,6 +583,8 @@ class ThemeRewriteJob(Base):
     )
     title: Mapped[str] = mapped_column(Text, nullable=False, default="")
     angle: Mapped[str | None] = mapped_column(Text)
+    llm_model: Mapped[str | None] = mapped_column(String(128))
+    reasoning_effort: Mapped[str | None] = mapped_column(String(32))
     queued_by: Mapped[str | None] = mapped_column(String(255))
     queued_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

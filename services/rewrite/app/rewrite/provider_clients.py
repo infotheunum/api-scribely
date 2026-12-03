@@ -19,7 +19,7 @@ DEFAULT_QWEN_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 # Cheap text models — Haiku 4.5 / mini / qwen-plus keep token cost low for rewrite JSON.
 # claude-3-5-haiku-latest alias removed; see Anthropic "Migrating to Claude Haiku 4.5".
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5-20251001"
-DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
 DEFAULT_QWEN_MODEL = "qwen-plus"
 
 # Cap completion size: rewrite JSON is ~2–4k tokens max; lower = cheaper.
@@ -93,6 +93,7 @@ def call_openai_compatible(
     timeout: float = 90.0,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     json_object: bool = True,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, str, TokenUsage]:
     """OpenAI-compatible Chat Completions (OpenAI, DashScope/Qwen, …)."""
     url = f"{base_url.rstrip('/')}/chat/completions"
@@ -107,6 +108,8 @@ def call_openai_compatible(
     }
     if json_object:
         payload["response_format"] = {"type": "json_object"}
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     try:
         response = httpx.post(url, headers=headers, json=payload, timeout=timeout)
         response.raise_for_status()
@@ -150,6 +153,7 @@ def call_openai(
     user_prompt: str,
     timeout: float = 90.0,
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, str, TokenUsage]:
     """OpenAI Chat Completions. Returns (raw_content, model_used, token_usage)."""
     return call_openai_compatible(
@@ -161,6 +165,7 @@ def call_openai(
         provider_label="OpenAI",
         timeout=timeout,
         max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
     )
 
 
