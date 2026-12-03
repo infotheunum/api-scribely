@@ -22,6 +22,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     # Embeddings are L2-normalized at encode time → cosine == dot product.
     return sum(x * y for x, y in zip(a, b, strict=True))
 
+
 WINDOW_HOURS_KEY = "dispatch.active_topics_window_hours"
 MIN_MATERIALS_KEY = "dispatch.active_topics_min_materials"
 MIN_SOURCES_KEY = "dispatch.active_topics_min_sources"
@@ -42,6 +43,18 @@ _OPEN_JOB_STATUSES = (
     ThemeRewriteJobStatus.IN_FLIGHT,
     ThemeRewriteJobStatus.DONE,
 )
+# Blocks return-to-list / retry while worker still owns the job.
+_LIVE_JOB_STATUSES = (
+    ThemeRewriteJobStatus.QUEUED,
+    ThemeRewriteJobStatus.IN_FLIGHT,
+)
+RETRYABLE_JOB_STATUSES = (
+    ThemeRewriteJobStatus.FAILED,
+    ThemeRewriteJobStatus.CANCELLED,
+    ThemeRewriteJobStatus.EXPIRED,
+)
+# Backward-compatible alias for callers that imported the private name.
+_RETRYABLE_JOB_STATUSES = RETRYABLE_JOB_STATUSES
 
 _TITLE_STOPWORDS = frozenset(
     {
@@ -195,9 +208,7 @@ def member_cluster_ids(member_refs: list | None) -> set[str]:
     return out
 
 
-def member_claim_keys(
-    member_refs: list | None, *, title: str | None = None
-) -> set[str]:
+def member_claim_keys(member_refs: list | None, *, title: str | None = None) -> set[str]:
     """Claim fingerprint: clusters + canonical URLs + title tokens."""
     out = member_cluster_ids(member_refs)
     titles = [title] if title else []
@@ -247,8 +258,7 @@ def stories_overlap(a: set[str], b: set[str]) -> bool:
     # Require ≥2 distinctive tokens so generic shared stop-phrases and two
     # unrelated raises do not collapse together.
     if len(distinctive) >= 2 and (
-        (shared & _DEAL_MARKERS)
-        or ((tok_a & _DEAL_MARKERS) and (tok_b & _DEAL_MARKERS))
+        (shared & _DEAL_MARKERS) or ((tok_a & _DEAL_MARKERS) and (tok_b & _DEAL_MARKERS))
     ):
         return True
     return False
@@ -286,9 +296,7 @@ def claim_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSn
         DEFAULT_WINDOW_HOURS,
         int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
     )
-    claimed = _claimed_story_key_sets(
-        db, since=datetime.now(UTC) - timedelta(hours=pick_retention)
-    )
+    claimed = _claimed_story_key_sets(db, since=datetime.now(UTC) - timedelta(hours=pick_retention))
     if any(stories_overlap(keys, other) for other in claimed):
         raise ValueError("active_topic_same_story_already_taken")
 
@@ -306,9 +314,7 @@ def claim_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSn
             siblings += 1
     db.flush()
     if siblings:
-        logger.info(
-            "active_topic claim id=%s also_picked_siblings=%s", topic.id, siblings
-        )
+        logger.info("active_topic claim id=%s also_picked_siblings=%s", topic.id, siblings)
     return topic
 
 
@@ -322,6 +328,31 @@ def topic_has_open_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
         .limit(1)
     )
     return row is not None
+
+
+def topic_has_live_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
+    """True when a job is still queued or running (not terminal)."""
+    row = db.scalar(
+        select(ThemeRewriteJob.id)
+        .where(
+            ThemeRewriteJob.active_topic_id == topic_id,
+            ThemeRewriteJob.status.in_(_LIVE_JOB_STATUSES),
+        )
+        .limit(1)
+    )
+    return row is not None
+
+
+def restore_active_topic_to_list(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSnapshot:
+    """PICKED → ACTIVE so the card reappears after a failed/cancelled job."""
+    if topic.status != ActiveTopicSnapshotStatus.PICKED:
+        raise ValueError("active_topic_not_picked")
+    if topic_has_live_theme_job(db, topic.id):
+        raise ValueError("active_topic_already_queued")
+    topic.status = ActiveTopicSnapshotStatus.ACTIVE
+    db.flush()
+    logger.info("active_topic restored_to_list id=%s", topic.id)
+    return topic
 
 
 def _claimed_story_key_sets(db: Session, *, since: datetime) -> list[set[str]]:
@@ -522,9 +553,7 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
         rows[0].window_hours or DEFAULT_WINDOW_HOURS,
         int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
     )
-    claimed = _claimed_story_key_sets(
-        db, since=datetime.now(UTC) - timedelta(hours=pick_retention)
-    )
+    claimed = _claimed_story_key_sets(db, since=datetime.now(UTC) - timedelta(hours=pick_retention))
     visible: list[ActiveTopicSnapshot] = []
     hid = 0
     for row in rows:

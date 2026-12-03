@@ -5,10 +5,14 @@ from common.active_topics import (
     build_active_topic_snapshots,
     claim_active_topic,
     list_active_topics,
+    restore_active_topic_to_list,
 )
 from db.enums import ActiveTopicSnapshotStatus, SourceTier, SourceType, TopicStatus
 from db.models import NewsCluster, RawItem, Source
-from worker_app.dispatch.theme_pipeline import enqueue_theme_rewrite
+from worker_app.dispatch.theme_pipeline import (
+    enqueue_theme_rewrite,
+    enqueue_theme_rewrite_retry,
+)
 
 
 def _add_sources(db, *, prefix: str, count: int = 3) -> list[Source]:
@@ -283,3 +287,83 @@ def test_claim_picks_same_story_sibling_with_different_clusters(clean_db):
     rebuilt = build_active_topic_snapshots(clean_db)
     clean_db.commit()
     assert rebuilt == []
+
+
+def test_restore_after_failed_job_returns_topic_to_list(clean_db):
+    from datetime import UTC, datetime
+
+    from db.enums import ThemeRewriteJobStatus
+
+    sources = _add_sources(clean_db, prefix="restore")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="restore", emb=emb)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    topic = rows[0]
+    job = enqueue_theme_rewrite(clean_db, active_topic_id=topic.id, queued_by="editor")
+    clean_db.commit()
+
+    with pytest.raises(ValueError, match="active_topic_already_queued"):
+        restore_active_topic_to_list(clean_db, topic)
+
+    job.status = ThemeRewriteJobStatus.FAILED
+    job.error = "boom"
+    job.finished_at = datetime.now(UTC)
+    clean_db.commit()
+
+    restore_active_topic_to_list(clean_db, topic)
+    clean_db.commit()
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.ACTIVE
+
+    _, _, listed = list_active_topics(clean_db)
+    assert any(row.id == topic.id for row in listed)
+
+
+def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
+    from datetime import UTC, datetime
+
+    from db.enums import ThemeRewriteJobStatus
+
+    sources = _add_sources(clean_db, prefix="retry")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="retry", emb=emb)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    topic = rows[0]
+    first = enqueue_theme_rewrite(
+        clean_db,
+        active_topic_id=topic.id,
+        queued_by="editor",
+        llm_model="gpt-4.1-mini",
+        angle="first-angle",
+    )
+    clean_db.commit()
+
+    with pytest.raises(ValueError, match="active_topic_already_queued"):
+        enqueue_theme_rewrite_retry(clean_db, active_topic_id=topic.id)
+
+    first.status = ThemeRewriteJobStatus.FAILED
+    first.error = "timeout"
+    first.finished_at = datetime.now(UTC)
+    clean_db.commit()
+
+    retry = enqueue_theme_rewrite_retry(
+        clean_db,
+        active_topic_id=topic.id,
+        queued_by="editor-retry",
+    )
+    clean_db.commit()
+    clean_db.refresh(topic)
+
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+    assert retry.id != first.id
+    assert retry.status == ThemeRewriteJobStatus.QUEUED
+    assert retry.angle == "first-angle"
+    assert retry.llm_model == "gpt-4.1-mini"
+    assert retry.queued_by == "editor-retry"
+
+    with pytest.raises(ValueError, match="active_topic_already_picked"):
+        enqueue_theme_rewrite(clean_db, active_topic_id=topic.id)
