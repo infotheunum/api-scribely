@@ -26,6 +26,14 @@ DEFAULT_QWEN_MODEL = "qwen-plus"
 DEFAULT_MAX_TOKENS = 4096
 
 
+def openai_uses_max_completion_tokens(model: str) -> bool:
+    """GPT-5 / o-series Chat Completions reject `max_tokens` — use max_completion_tokens."""
+    mid = (model or "").strip().lower()
+    if not mid:
+        return False
+    return mid.startswith(("gpt-5", "o1", "o3", "o4"))
+
+
 def call_anthropic(
     *,
     api_key: str,
@@ -104,8 +112,12 @@ def call_openai_compatible(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "max_tokens": max_tokens,
     }
+    # OpenAI-only: gpt-5 / o-series. DashScope/Qwen keep classic max_tokens.
+    if provider_label == "OpenAI" and openai_uses_max_completion_tokens(model):
+        payload["max_completion_tokens"] = max_tokens
+    else:
+        payload["max_tokens"] = max_tokens
     if json_object:
         payload["response_format"] = {"type": "json_object"}
     if reasoning_effort:
