@@ -242,12 +242,12 @@ def build_scheduler() -> BackgroundScheduler:
         hours=1,
         id="theunum_categories_sync",
     )
-    # Актуальная тема: top of each hour 08–20 Europe/Minsk.
+    # Актуальная тема: top of each hour 08–17 Europe/Minsk (manual only).
     scheduler.add_job(
         _run_active_topics_tick,
         "cron",
         minute=0,
-        hour="8-20",
+        hour="8-17",
         timezone="Europe/Minsk",
         id="active_topics_hourly",
         max_instances=1,
