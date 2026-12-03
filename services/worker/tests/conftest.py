@@ -10,6 +10,7 @@ os.environ.setdefault("INTERNAL_SERVICE_TOKEN", "test-service-token")
 
 import pytest  # noqa: E402
 from db.models import (  # noqa: E402
+    ActiveTopicSnapshot,
     AppSetting,
     ClusterContext,
     ClusterQuarantine,
@@ -20,6 +21,7 @@ from db.models import (  # noqa: E402
     NewsCluster,
     RawItem,
     Source,
+    ThemeRewriteJob,
     Topic,
 )
 from sqlalchemy import delete  # noqa: E402
@@ -41,7 +43,9 @@ def _wipe(session):
     # ClusterContext->NewsCluster, RawItem->Source+NewsCluster.
     session.execute(delete(DraftRevision))
     session.execute(delete(DraftExportLog))
+    session.execute(delete(ThemeRewriteJob))
     session.execute(delete(Draft))
+    session.execute(delete(ActiveTopicSnapshot))
     session.execute(delete(ClusterQuarantine))
     session.execute(delete(ClusterContext))
     session.execute(delete(RawItem))

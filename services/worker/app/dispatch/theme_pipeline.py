@@ -1,0 +1,341 @@
+"""Manual theme-rewrite queue (Актуальная тема) — only when dispatch.mode=manual."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import grpc
+from common.dispatch_mode import is_manual_dispatch
+from common.generation_hours import effective_daily_limit, record_manual_burst_draft
+from common.grpc_client import build_rewrite_channel, rewrite_stub
+from common.llm_token_totals import record_token_usage
+from common.tracing import get_trace_id, new_trace_id, set_trace_id
+from db.app_settings import get_setting
+from db.enums import (
+    GenerationMode,
+    SourceTier,
+    SourceType,
+    ThemeRewriteJobStatus,
+    TopicStatus,
+)
+from db.models import (
+    ActiveTopicSnapshot,
+    Draft,
+    NewsCluster,
+    RawItem,
+    Source,
+    ThemeRewriteJob,
+)
+from scribely.rewrite.v1 import rewrite_pb2
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, joinedload
+from worker_app.dispatch.pipeline import (
+    DEFAULT_TARGET_PER_HOUR,
+    TARGET_PER_HOUR_SETTING_KEY,
+    _persist_draft,
+    _usage_from_proto,
+)
+from worker_app.settings import WorkerSettings
+
+logger = logging.getLogger(__name__)
+
+THEME_TTL_HOURS_KEY = "dispatch.theme_queue_ttl_hours"
+DEFAULT_THEME_TTL_HOURS = 24
+THEME_BATCH_SIZE = 1
+
+
+def _manual_source(db: Session) -> Source:
+    source = db.scalar(
+        select(Source).where(Source.type == SourceType.MANUAL, Source.deleted_at.is_(None))
+    )
+    if source is not None:
+        return source
+    source = Source(
+        name="Manual Inject",
+        url="https://theunum.io/manual-inject",
+        type=SourceType.MANUAL,
+        tier=SourceTier.TIER_3,
+        language="en",
+        is_active=True,
+    )
+    db.add(source)
+    db.flush()
+    return source
+
+
+def _drafts_created_today(db: Session) -> int:
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Minsk")
+    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    return int(
+        db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
+    )
+
+
+def _drafts_created_this_hour(db: Session) -> int:
+    start = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    return int(
+        db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
+    )
+
+
+def cancel_queued_theme_jobs(db: Session) -> int:
+    jobs = list(
+        db.scalars(
+            select(ThemeRewriteJob).where(ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED)
+        )
+    )
+    now = datetime.now(UTC)
+    for job in jobs:
+        job.status = ThemeRewriteJobStatus.CANCELLED
+        job.finished_at = now
+        job.error = "cancelled: dispatch.mode switched to auto"
+    db.flush()
+    return len(jobs)
+
+
+def expire_stale_theme_jobs(db: Session) -> int:
+    ttl = max(1, int(get_setting(db, THEME_TTL_HOURS_KEY, DEFAULT_THEME_TTL_HOURS)))
+    cutoff = datetime.now(UTC) - timedelta(hours=ttl)
+    jobs = list(
+        db.scalars(
+            select(ThemeRewriteJob).where(
+                ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED,
+                ThemeRewriteJob.queued_at < cutoff,
+            )
+        )
+    )
+    now = datetime.now(UTC)
+    for job in jobs:
+        job.status = ThemeRewriteJobStatus.EXPIRED
+        job.finished_at = now
+        job.error = f"expired after {ttl}h"
+    db.flush()
+    return len(jobs)
+
+
+def enqueue_theme_rewrite(
+    db: Session,
+    *,
+    active_topic_id: uuid.UUID,
+    angle: str | None = None,
+    queued_by: str | None = None,
+) -> ThemeRewriteJob:
+    topic = db.get(ActiveTopicSnapshot, active_topic_id)
+    if topic is None:
+        raise ValueError("active_topic_not_found")
+    if not topic.member_refs:
+        raise ValueError("active_topic_empty")
+    job = ThemeRewriteJob(
+        id=uuid.uuid4(),
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.QUEUED,
+        title=topic.title,
+        angle=angle,
+        queued_by=queued_by,
+        queued_at=datetime.now(UTC),
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _materialize_cluster_for_job(
+    db: Session, job: ThemeRewriteJob, topic: ActiveTopicSnapshot
+) -> NewsCluster:
+    manual = _manual_source(db)
+    set_trace_id(new_trace_id())
+    trace_id = get_trace_id()
+    cluster = NewsCluster(
+        id=uuid.uuid4(),
+        topic="active_topic",
+        topic_status=TopicStatus.IN_TOPIC,
+        priority_score=float(topic.score or 0.0),
+        trace_id=trace_id,
+    )
+    db.add(cluster)
+    db.flush()
+
+    for ref in topic.member_refs:
+        raw_id = ref.get("raw_item_id")
+        original = db.get(RawItem, uuid.UUID(str(raw_id))) if raw_id else None
+        title = (original.title if original else ref.get("title")) or topic.title
+        url = (original.url if original else ref.get("url")) or f"theme://{job.id}/{raw_id}"
+        body = (original.body if original else "") or ""
+        language = (original.language if original else ref.get("language")) or "en"
+        item = RawItem(
+            source_id=manual.id,
+            external_id=f"theme-{job.id}-{raw_id or uuid.uuid4()}",
+            url=url,
+            title=title,
+            body=body,
+            is_full_text=bool(original.is_full_text) if original else len(body) > 500,
+            language=language,
+            is_manual_inject=True,
+            trace_id=trace_id,
+            cluster_id=cluster.id,
+        )
+        db.add(item)
+    db.flush()
+    db.refresh(cluster)
+    # Reload with relationships for _build_source_refs pattern.
+    cluster = db.scalar(
+        select(NewsCluster)
+        .where(NewsCluster.id == cluster.id)
+        .options(joinedload(NewsCluster.raw_items).joinedload(RawItem.source))
+    )
+    assert cluster is not None
+    return cluster
+
+
+def _build_source_refs(cluster: NewsCluster) -> list[rewrite_pb2.SourceRef]:
+    return [
+        rewrite_pb2.SourceRef(
+            raw_item_id=str(item.id),
+            title=item.title,
+            url=item.url,
+            tier=item.source.tier if item.source else SourceTier.TIER_3,
+            language=item.language,
+            excerpt_or_full_text=item.body or "",
+            is_full_text=item.is_full_text,
+            source_name=item.source.name if item.source else "",
+        )
+        for item in cluster.raw_items
+    ]
+
+
+def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = None) -> dict:
+    """Process queued theme jobs when dispatch.mode=manual."""
+    if not is_manual_dispatch(db):
+        return {"dispatched": 0, "failed": 0, "skipped": "mode_auto"}
+
+    expire_stale_theme_jobs(db)
+    settings = settings or WorkerSettings()
+    daily_limit = effective_daily_limit(db)
+    remaining_today = max(0, daily_limit - _drafts_created_today(db))
+    target_per_hour = max(
+        1, int(get_setting(db, TARGET_PER_HOUR_SETTING_KEY, DEFAULT_TARGET_PER_HOUR))
+    )
+    remaining_this_hour = max(0, target_per_hour - _drafts_created_this_hour(db))
+    if remaining_today == 0 or remaining_this_hour == 0:
+        return {"dispatched": 0, "failed": 0}
+
+    jobs = list(
+        db.scalars(
+            select(ThemeRewriteJob)
+            .where(ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED)
+            .order_by(ThemeRewriteJob.queued_at.asc())
+            .limit(min(THEME_BATCH_SIZE, remaining_today, remaining_this_hour))
+        )
+    )
+    if not jobs:
+        return {"dispatched": 0, "failed": 0}
+
+    channel = build_rewrite_channel(settings)
+    stub = rewrite_stub(channel)
+    dispatched, failed = 0, 0
+    try:
+        for job in jobs:
+            topic = db.get(ActiveTopicSnapshot, job.active_topic_id)
+            if topic is None:
+                job.status = ThemeRewriteJobStatus.FAILED
+                job.error = "active_topic_missing"
+                job.finished_at = datetime.now(UTC)
+                failed += 1
+                db.commit()
+                continue
+            job.status = ThemeRewriteJobStatus.IN_FLIGHT
+            job.started_at = datetime.now(UTC)
+            db.commit()
+            try:
+                cluster = _materialize_cluster_for_job(db, job, topic)
+                job.cluster_id = cluster.id
+                job.trace_id = cluster.trace_id
+                set_trace_id(cluster.trace_id)
+                sources = _build_source_refs(cluster)
+                enrich_resp = stub.EnrichCluster(
+                    rewrite_pb2.EnrichClusterRequest(
+                        cluster_id=str(cluster.id),
+                        sources=sources,
+                        trace_id=cluster.trace_id,
+                    )
+                )
+                # Persist context via existing helper path — import late to avoid cycles.
+                from worker_app.dispatch.pipeline import _persist_cluster_context
+
+                _persist_cluster_context(db, cluster.id, enrich_resp.context)
+                if (
+                    enrich_resp.context.political_core
+                    or enrich_resp.context.promotional_or_partner
+                ):
+                    job.status = ThemeRewriteJobStatus.FAILED
+                    job.error = (
+                        enrich_resp.context.exclusion_evidence
+                        or "excluded_by_enrich_flags"
+                    )
+                    job.finished_at = datetime.now(UTC)
+                    db.commit()
+                    failed += 1
+                    continue
+                db.commit()
+                rewrite_resp = stub.RewriteCluster(
+                    rewrite_pb2.RewriteClusterRequest(
+                        context=enrich_resp.context, trace_id=cluster.trace_id
+                    )
+                )
+                draft = _persist_draft(
+                    db,
+                    cluster,
+                    rewrite_resp.draft,
+                    prompt_version_id=rewrite_resp.prompt_version_id,
+                    trace_id=cluster.trace_id,
+                    rewrite_usage=rewrite_resp.rewrite_usage,
+                    translate_usage=rewrite_resp.translate_usage,
+                    enrich_usage=getattr(enrich_resp, "llm_usage", None),
+                )
+                draft.generation_mode = GenerationMode.MANUAL
+                draft.generation_meta = {
+                    "theme_job_id": str(job.id),
+                    "active_topic_id": str(topic.id),
+                    "angle": job.angle,
+                    "material_count": topic.material_count,
+                    "source_count": topic.source_count,
+                }
+                job.draft_id = draft.id
+                job.status = ThemeRewriteJobStatus.DONE
+                job.finished_at = datetime.now(UTC)
+                tokens = _usage_from_proto(getattr(enrich_resp, "llm_usage", None)) + (
+                    _usage_from_proto(rewrite_resp.rewrite_usage)
+                    + _usage_from_proto(rewrite_resp.translate_usage)
+                )
+                if tokens.total_tokens:
+                    record_token_usage(db, tokens, calls=2)
+                record_manual_burst_draft(db)
+                db.commit()
+                dispatched += 1
+            except grpc.RpcError as exc:
+                db.rollback()
+                job = db.get(ThemeRewriteJob, job.id)
+                if job is not None:
+                    job.status = ThemeRewriteJobStatus.FAILED
+                    job.error = f"grpc:{exc.code()}:{exc.details()}"
+                    job.finished_at = datetime.now(UTC)
+                    db.commit()
+                failed += 1
+                logger.exception("theme rewrite failed job=%s", job.id if job else None)
+            except Exception:
+                db.rollback()
+                job = db.get(ThemeRewriteJob, job.id)
+                if job is not None:
+                    job.status = ThemeRewriteJobStatus.FAILED
+                    job.error = "unexpected_error"
+                    job.finished_at = datetime.now(UTC)
+                    db.commit()
+                failed += 1
+                logger.exception("theme rewrite unexpected failure")
+    finally:
+        channel.close()
+    return {"dispatched": dispatched, "failed": failed}
