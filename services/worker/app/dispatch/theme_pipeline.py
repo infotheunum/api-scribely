@@ -276,6 +276,9 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 enrich_resp = stub.EnrichCluster(
                     rewrite_pb2.EnrichClusterRequest(**enrich_kwargs)
                 )
+                db.refresh(job)
+                if job.status == ThemeRewriteJobStatus.CANCELLED:
+                    continue
                 # Persist context via existing helper path — import late to avoid cycles.
                 from worker_app.dispatch.pipeline import _persist_cluster_context
 
@@ -306,6 +309,10 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 rewrite_resp = stub.RewriteCluster(
                     rewrite_pb2.RewriteClusterRequest(**rewrite_kwargs)
                 )
+                # Honor API cancel that landed while enrich/rewrite was in flight.
+                db.refresh(job)
+                if job.status == ThemeRewriteJobStatus.CANCELLED:
+                    continue
                 draft = _persist_draft(
                     db,
                     cluster,
@@ -343,24 +350,24 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
             except grpc.RpcError as exc:
                 db.rollback()
                 job = db.get(ThemeRewriteJob, job.id)
-                if job is not None:
+                if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
                     job.error = f"grpc:{exc.code()}:{exc.details()}"
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
-                failed += 1
+                    failed += 1
                 logger.exception("theme rewrite failed job=%s", job.id if job else None)
             except Exception:
                 db.rollback()
                 job = db.get(ThemeRewriteJob, job.id)
-                if job is not None:
+                if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
                     job.error = "unexpected_error"
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
-                failed += 1
+                    failed += 1
                 logger.exception("theme rewrite unexpected failure")
     finally:
         channel.close()
