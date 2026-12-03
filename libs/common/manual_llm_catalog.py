@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# GPT-5 family supports reasoning_effort on Chat Completions.
+# Kept for API compat if a future model supports reasoning_effort again.
 REASONING_EFFORTS = ("minimal", "low", "medium", "high")
 
 
@@ -17,7 +17,8 @@ class ManualLlmModel:
     tier: str  # cheap | mid | high
 
 
-# Manual theme-rewrite: OpenAI only (prod keys / spend). Default = gpt-4.1-mini.
+# Manual theme-rewrite: только GPT-4.1 mini (стабильно / дешево). GPT-5 убраны —
+# ломали вызовы (max_tokens) и не нужны в редакторском контуре.
 MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
     ManualLlmModel(
         id="gpt-4.1-mini",
@@ -25,27 +26,6 @@ MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
         label="GPT-4.1 mini (default)",
         supports_reasoning_effort=False,
         tier="cheap",
-    ),
-    ManualLlmModel(
-        id="gpt-5-mini",
-        provider="openai",
-        label="GPT-5 mini",
-        supports_reasoning_effort=True,
-        tier="cheap",
-    ),
-    ManualLlmModel(
-        id="gpt-5",
-        provider="openai",
-        label="GPT-5",
-        supports_reasoning_effort=True,
-        tier="mid",
-    ),
-    ManualLlmModel(
-        id="gpt-5.2",
-        provider="openai",
-        label="GPT-5.2",
-        supports_reasoning_effort=True,
-        tier="mid",
     ),
 )
 
