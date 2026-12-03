@@ -312,12 +312,17 @@ def test_active_free_models_bootstraps_from_constant_on_first_use(clean_db):
     models = active_free_models(clean_db)
 
     assert models == FREE_MODELS
+    assert models == ["gpt-4.1-mini"]
     assert clean_db.query(LlmRotationModel).count() == len(FREE_MODELS)
 
 
 def test_active_free_models_reads_admin_edited_list(clean_db):
-    active_free_models(clean_db)  # bootstrap
+    active_free_models(clean_db)  # bootstrap default seed
+    clean_db.add(
+        LlmRotationModel(model_id="gpt-5-mini", position=1, is_active=True)
+    )
     clean_db.commit()
+
     row = clean_db.query(LlmRotationModel).filter_by(model_id=FREE_MODELS[0]).one()
     row.is_active = False
     clean_db.commit()
@@ -325,4 +330,4 @@ def test_active_free_models_reads_admin_edited_list(clean_db):
     models = active_free_models(clean_db)
 
     assert FREE_MODELS[0] not in models
-    assert len(models) == len(FREE_MODELS) - 1
+    assert models == ["gpt-5-mini"]
