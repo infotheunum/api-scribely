@@ -40,11 +40,10 @@ ROUND_ROBIN_INDEX_DESCRIPTION = (
     "Advanced once per EnrichCluster; RewriteCluster reuses ClusterContext.llm_key_alias."
 )
 
-FREE_MODELS = [
-    "openai/gpt-oss-20b:free",
-    "google/gemma-4-31b-it:free",
-    "nvidia/nemotron-3-super-120b-a12b:free",
-]
+# Admin settings/llm seed when LlmRotationModel is empty (paid default).
+# Legacy OpenRouter free IDs kept as alias for older tests/imports.
+DEFAULT_SEEDED_MODELS = [DEFAULT_OPENAI_MODEL]
+FREE_MODELS = DEFAULT_SEEDED_MODELS
 
 _UNKNOWN_MODEL = "<exhausted-before-response>"
 
@@ -52,7 +51,7 @@ _UNKNOWN_MODEL = "<exhausted-before-response>"
 def _seed_default_models(db: Session) -> list[LlmRotationModel]:
     models = [
         LlmRotationModel(model_id=model_id, position=i, is_active=True)
-        for i, model_id in enumerate(FREE_MODELS)
+        for i, model_id in enumerate(DEFAULT_SEEDED_MODELS)
     ]
     db.add_all(models)
     db.flush()
@@ -71,8 +70,10 @@ def active_free_models(db: Session) -> list[str]:
             rows = _seed_default_models(db)
             db.commit()
         else:
-            logger.warning("no active LlmRotationModel rows — falling back to FREE_MODELS")
-            return list(FREE_MODELS)
+            logger.warning(
+                "no active LlmRotationModel rows — falling back to DEFAULT_SEEDED_MODELS"
+            )
+            return list(DEFAULT_SEEDED_MODELS)
     return [row.model_id for row in rows]
 
 
