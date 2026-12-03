@@ -11,6 +11,7 @@ from common.dispatch_mode import is_manual_dispatch
 from common.generation_hours import effective_daily_limit, record_manual_burst_draft
 from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.llm_token_totals import record_token_usage
+from common.theunum_theme_webhook import notify_theme_rewrite
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
 from db.app_settings import get_setting
 from db.enums import (
@@ -246,10 +247,12 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 job.finished_at = datetime.now(UTC)
                 failed += 1
                 db.commit()
+                notify_theme_rewrite(job)
                 continue
             job.status = ThemeRewriteJobStatus.IN_FLIGHT
             job.started_at = datetime.now(UTC)
             db.commit()
+            notify_theme_rewrite(job)
             try:
                 cluster = _materialize_cluster_for_job(db, job, topic)
                 job.cluster_id = cluster.id
@@ -278,6 +281,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     )
                     job.finished_at = datetime.now(UTC)
                     db.commit()
+                    notify_theme_rewrite(job)
                     failed += 1
                     continue
                 db.commit()
@@ -315,6 +319,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     record_token_usage(db, tokens, calls=2)
                 record_manual_burst_draft(db)
                 db.commit()
+                notify_theme_rewrite(job)
                 dispatched += 1
             except grpc.RpcError as exc:
                 db.rollback()
@@ -324,6 +329,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     job.error = f"grpc:{exc.code()}:{exc.details()}"
                     job.finished_at = datetime.now(UTC)
                     db.commit()
+                    notify_theme_rewrite(job)
                 failed += 1
                 logger.exception("theme rewrite failed job=%s", job.id if job else None)
             except Exception:
@@ -334,6 +340,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     job.error = "unexpected_error"
                     job.finished_at = datetime.now(UTC)
                     db.commit()
+                    notify_theme_rewrite(job)
                 failed += 1
                 logger.exception("theme rewrite unexpected failure")
     finally:

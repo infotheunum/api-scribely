@@ -702,6 +702,8 @@ class ThemeRewriteOut(BaseModel):
     status: str
     generation_mode: str = "manual"
     title: str = ""
+    draft_id: str | None = None
+    error: str | None = None
     meta: dict = Field(default_factory=dict)
 
 
@@ -916,6 +918,8 @@ def integration_list_theme_rewrite(
                 job_id=str(row.id),
                 status=row.status,
                 title=row.title or "",
+                draft_id=str(row.draft_id) if row.draft_id else None,
+                error=row.error,
                 meta={"active_topic_id": str(row.active_topic_id), "angle": row.angle},
             )
             for row in rows
