@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from rewrite_app.rewrite.modality_check import check_modality_certainty
 from rewrite_app.rewrite.review_report import filter_result, finding
 
 _NUMBER_RE = re.compile(
@@ -149,5 +150,9 @@ def check_hedges(*, source_text: str, rewrite_text: str) -> dict:
 
     findings.extend(
         check_opinion_attribution(source_text=source, rewrite_text=rewrite)
+    )
+    # Modality / caveat / assumption→fact (NSA/PQC editorial failures).
+    findings.extend(
+        check_modality_certainty(source_text=source, rewrite_text=rewrite)
     )
     return filter_result(findings)
