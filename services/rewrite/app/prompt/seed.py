@@ -11,7 +11,7 @@ from db.enums import PromptVersionStatus
 from db.models import PromptVersion
 from rewrite_app.db import new_session
 from rewrite_app.prompt.style_guide import SYSTEM_PROMPT
-from rewrite_app.prompt.versions import PROMPT_V14_NOTES
+from rewrite_app.prompt.versions import PROMPT_V14_NOTES, create_v47_compact_from_active
 from sqlalchemy import select
 
 
@@ -22,6 +22,8 @@ def seed(db) -> PromptVersion:
         select(PromptVersion).where(PromptVersion.status == PromptVersionStatus.ACTIVE)
     )
     if active is not None:
+        # Ensure v47 DRAFT (modality / disclosure caveats) exists for Admin activate.
+        create_v47_compact_from_active(db)
         return active
 
     version = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V14_NOTES))

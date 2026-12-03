@@ -36,6 +36,7 @@ from rewrite_app.prompt.versions import (
     PROMPT_V44_NOTES,
     PROMPT_V45_NOTES,
     PROMPT_V46_NOTES,
+    PROMPT_V47_NOTES,
     create_v15_from_active,
     create_v16_from_active,
     create_v17_from_active,
@@ -52,6 +53,7 @@ from rewrite_app.prompt.versions import (
     create_v44_compact_from_active,
     create_v45_compact_from_active,
     create_v46_compact_from_active,
+    create_v47_compact_from_active,
     get_active_prompt_version,
 )
 
@@ -434,3 +436,21 @@ def test_v46_compact_opinion_attribution_and_finance_terms(clean_db):
     assert "Ханке" in candidate.template
     assert "revenue/выручка" in candidate.template
     assert create_v46_compact_from_active(clean_db).id == candidate.id
+
+
+def test_v47_compact_modality_and_disclosure_caveats(clean_db):
+    active = PromptVersion(
+        template="old",
+        status=PromptVersionStatus.ACTIVE,
+        notes="v46",
+    )
+    clean_db.add(active)
+    clean_db.commit()
+
+    candidate = create_v47_compact_from_active(clean_db)
+    assert candidate.notes == PROMPT_V47_NOTES
+    assert "МОДАЛЬНОСТЬ" in candidate.template
+    assert "рекомендовал / призвал" in candidate.template
+    assert "ЗАКРЫТОЕ РАСКРЫТИЕ" in candidate.template
+    assert "РИСК ≠ ФАКТ" in candidate.template
+    assert create_v47_compact_from_active(clean_db).id == candidate.id

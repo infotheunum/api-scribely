@@ -95,6 +95,10 @@ PROMPT_V46_NOTES = (
     "v46 — COMPACT: opinion≠fact attribution; no invented SEC/context; "
     "revenue≠доходы, commitments≠долг; Hanke→Ханке; seeded 2026-12-02"
 )
+PROMPT_V47_NOTES = (
+    "v47 — COMPACT: modality ladder (recommend≠mandate); keep unnamed/"
+    "private-disclosure caveats; risk≠categorical threat; seeded 2026-12-03"
+)
 
 
 def _create_active(db: Session, *, notes: str) -> PromptVersion:
@@ -411,6 +415,23 @@ def create_v46_compact_from_active(db: Session) -> PromptVersion:
         template=COMPACT_SYSTEM_PROMPT,
         status=PromptVersionStatus.DRAFT,
         notes=PROMPT_V46_NOTES,
+    )
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+def create_v47_compact_from_active(db: Session) -> PromptVersion:
+    """Reseed compact: modality / disclosure caveats / risk≠threat (editorial)."""
+    existing = db.scalar(select(PromptVersion).where(PromptVersion.notes == PROMPT_V47_NOTES))
+    if existing is not None:
+        return existing
+    get_active_prompt_version(db)
+    version = PromptVersion(
+        template=COMPACT_SYSTEM_PROMPT,
+        status=PromptVersionStatus.DRAFT,
+        notes=PROMPT_V47_NOTES,
     )
     db.add(version)
     db.commit()
