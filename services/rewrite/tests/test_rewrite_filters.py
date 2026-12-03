@@ -42,13 +42,53 @@ def test_filter_plain_integer_id_is_not_critical():
     assert not any("1052" in f["message"] for f in critical)
 
 
-def test_filter_month_only_missing_is_warning():
+def test_filter_month_only_not_required_missing():
+    """Bare month («September» / «May») is colour, not a must-keep date."""
     source = "Сделка обсуждалась в September на конференции."
     rewrite = "Сделка обсуждалась на конференции."
     result = compare_facts(source_text=source, rewrite_text=rewrite)
     month_missing = [f for f in result["missing"]["findings"] if "дата" in f["message"]]
-    assert month_missing
-    assert all(f["severity"] == "warning" for f in month_missing)
+    assert month_missing == []
+
+
+def test_filter_nsa_and_prince_covered_in_ru_rewrite():
+    """RU АНБ / Мэттью Принс must cover EN who-facts (no false missing)."""
+    source = (
+        "The U.S. National Security Agency (NSA) urged a faster post-quantum shift. "
+        "Matthew Prince, CEO of Cloudflare, warned about RSA risks. "
+        "Research published by Glassnode in May found that around 6 million Bitcoin "
+        "(30.2% of the circulating supply) could be vulnerable."
+    )
+    rewrite = (
+        "Национальное агентство безопасности США (АНБ) призвало ускорить переход. "
+        "Глава Cloudflare Мэттью Принс предупредил о рисках для RSA и эллиптической "
+        "криптографии."
+    )
+    facts = (
+        "- [who] The U.S. National Security Agency (NSA)\n"
+        "- [who] Matthew Prince, CEO of Cloudflare\n"
+        "- [who] The NSA, Cybersecurity and Infrastructure Security Agency (CISA), "
+        "and the Office of the National Cyber Director\n"
+        "- [when] December 2, 2026\n"
+        "- [number] 30.2%\n"
+        "- [quote] Research published by Glassnode in May found that around "
+        "6 million Bitcoin (30.2% of the circulating supply)\n"
+    )
+    required = facts
+    result = compare_facts(
+        source_text=source,
+        rewrite_text=rewrite,
+        facts_text=facts,
+        required_text=required,
+    )
+    missing_msgs = [f["message"] for f in result["missing"]["findings"]]
+    assert not any("Matthew Prince" in m for m in missing_msgs)
+    assert not any("National Security Agency" in m for m in missing_msgs)
+    assert not any("The NSA" in m for m in missing_msgs)
+    assert not any("дата" in m and "May" in m for m in missing_msgs)
+    assert not any("6 million" in m for m in missing_msgs)
+    # Explicit [number] 30.2% still required when absent from rewrite.
+    assert any("30.2%" in m for m in missing_msgs)
 
 
 def test_filter_title_case_headline_noise_not_invented_name():
