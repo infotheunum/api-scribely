@@ -231,7 +231,7 @@ DELETE /pipeline/theme-rewrite
 ```
 
 `POST` body (manual only): `{ active_topic_id, angle?, llm_model?, reasoning_effort? }`.  
-Allowlist вплоть до Sonnet; для GPT-5\* — `reasoning_effort`: `minimal|low|medium|high` (default `low`).
+Allowlist: только OpenAI GPT (`gpt-4.1-mini` default, `gpt-5-mini` / `gpt-5` / `gpt-5.2`); для GPT-5\* — `reasoning_effort`: `minimal|low|medium|high` (default `low`).
 
 → job → Draft с `generation_mode=manual` (только если `dispatch.mode=manual`).
 
