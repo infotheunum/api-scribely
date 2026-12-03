@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from db.app_settings import get_setting
-from db.enums import ActiveTopicSnapshotStatus
-from db.models import ActiveTopicSnapshot, NewsCluster, RawItem
+from db.enums import ActiveTopicSnapshotStatus, ThemeRewriteJobStatus
+from db.models import ActiveTopicSnapshot, NewsCluster, RawItem, ThemeRewriteJob
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, joinedload
 
@@ -24,11 +24,22 @@ WINDOW_HOURS_KEY = "dispatch.active_topics_window_hours"
 MIN_MATERIALS_KEY = "dispatch.active_topics_min_materials"
 MIN_SOURCES_KEY = "dispatch.active_topics_min_sources"
 MERGE_THRESHOLD_KEY = "dispatch.active_topics_merge_threshold"
+# Keep picked topics out of rebuild for this many hours (covers double-gen).
+PICK_RETENTION_HOURS_KEY = "dispatch.active_topics_pick_retention_hours"
 
 DEFAULT_WINDOW_HOURS = 6
 DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
+DEFAULT_PICK_RETENTION_HOURS = 48
+# Jaccard overlap of cluster_ids vs a picked topic → skip on rebuild.
+_PICK_OVERLAP_FLOOR = 0.45
+
+_OPEN_JOB_STATUSES = (
+    ThemeRewriteJobStatus.QUEUED,
+    ThemeRewriteJobStatus.IN_FLIGHT,
+    ThemeRewriteJobStatus.DONE,
+)
 
 
 @dataclass
@@ -67,6 +78,100 @@ def _best_title(items: list[RawItem]) -> str:
     return "Untitled topic"
 
 
+def member_cluster_ids(member_refs: list | None) -> set[str]:
+    """Stable ids for overlap checks across rebuilds."""
+    out: set[str] = set()
+    for ref in member_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        cluster_id = ref.get("cluster_id")
+        if cluster_id:
+            out.add(str(cluster_id))
+            continue
+        raw_id = ref.get("raw_item_id")
+        if raw_id:
+            out.add(f"raw:{raw_id}")
+    return out
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _group_cluster_ids(group: _TopicGroup) -> set[str]:
+    ids = {str(cid) for cid in group.cluster_ids}
+    if ids:
+        return ids
+    return {f"raw:{item.id}" for item in group.items}
+
+
+def claim_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSnapshot:
+    """Mark topic picked so it leaves the editor list and stays out of rebuilds."""
+    if topic.status == ActiveTopicSnapshotStatus.PICKED:
+        raise ValueError("active_topic_already_picked")
+    if topic.status != ActiveTopicSnapshotStatus.ACTIVE:
+        raise ValueError("active_topic_not_pickable")
+    if topic_has_open_theme_job(db, topic.id):
+        raise ValueError("active_topic_already_queued")
+    topic.status = ActiveTopicSnapshotStatus.PICKED
+    db.flush()
+    return topic
+
+
+def topic_has_open_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
+    row = db.scalar(
+        select(ThemeRewriteJob.id)
+        .where(
+            ThemeRewriteJob.active_topic_id == topic_id,
+            ThemeRewriteJob.status.in_(_OPEN_JOB_STATUSES),
+        )
+        .limit(1)
+    )
+    return row is not None
+
+
+def _claimed_cluster_sets(db: Session, *, since: datetime) -> list[set[str]]:
+    """Cluster sets already taken into work — hide from list and skip on rebuild."""
+    claimed: list[set[str]] = []
+    picked_rows = db.scalars(
+        select(ActiveTopicSnapshot).where(
+            ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.PICKED,
+            ActiveTopicSnapshot.created_at >= since,
+        )
+    )
+    for row in picked_rows:
+        ids = member_cluster_ids(row.member_refs)
+        if ids:
+            claimed.append(ids)
+
+    job_topics = db.scalars(
+        select(ActiveTopicSnapshot)
+        .join(ThemeRewriteJob, ThemeRewriteJob.active_topic_id == ActiveTopicSnapshot.id)
+        .where(
+            ThemeRewriteJob.status.in_(_OPEN_JOB_STATUSES),
+            ThemeRewriteJob.queued_at >= since,
+        )
+    )
+    seen_topic_ids: set[uuid.UUID] = set()
+    for row in job_topics:
+        if row.id in seen_topic_ids:
+            continue
+        seen_topic_ids.add(row.id)
+        ids = member_cluster_ids(row.member_refs)
+        if ids:
+            claimed.append(ids)
+    return claimed
+
+
+def _overlaps_claimed(group_ids: set[str], claimed: list[set[str]]) -> bool:
+    for other in claimed:
+        if _jaccard(group_ids, other) >= _PICK_OVERLAP_FLOOR:
+            return True
+    return False
+
+
 def build_active_topic_snapshots(
     db: Session, *, now: datetime | None = None
 ) -> list[ActiveTopicSnapshot]:
@@ -76,7 +181,12 @@ def build_active_topic_snapshots(
     min_materials = max(1, int(get_setting(db, MIN_MATERIALS_KEY, DEFAULT_MIN_MATERIALS)))
     min_sources = max(1, int(get_setting(db, MIN_SOURCES_KEY, DEFAULT_MIN_SOURCES)))
     merge_threshold = float(get_setting(db, MERGE_THRESHOLD_KEY, DEFAULT_MERGE_THRESHOLD))
+    pick_retention = max(
+        window_hours,
+        int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
+    )
     since = moment - timedelta(hours=window_hours)
+    pick_since = moment - timedelta(hours=pick_retention)
 
     clusters = list(
         db.scalars(
@@ -113,18 +223,33 @@ def build_active_topic_snapshots(
             if item.source_id:
                 group.source_ids.add(item.source_id)
 
+    # Expire stale picks so retention is bounded; keep recent PICKED for exclusion.
+    db.execute(
+        update(ActiveTopicSnapshot)
+        .where(
+            ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.PICKED,
+            ActiveTopicSnapshot.created_at < pick_since,
+        )
+        .values(status=ActiveTopicSnapshotStatus.SUPERSEDED)
+    )
+    # Only unpicked cards roll forward; PICKED stay hidden until retention expires.
     db.execute(
         update(ActiveTopicSnapshot)
         .where(ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE)
         .values(status=ActiveTopicSnapshotStatus.SUPERSEDED)
     )
 
+    claimed = _claimed_cluster_sets(db, since=pick_since)
     created: list[ActiveTopicSnapshot] = []
     scored: list[tuple[float, _TopicGroup]] = []
+    skipped_picked = 0
     for group in groups:
         material_count = len(group.items)
         source_count = len(group.source_ids)
         if material_count < min_materials or source_count < min_sources:
+            continue
+        if _overlaps_claimed(_group_cluster_ids(group), claimed):
+            skipped_picked += 1
             continue
         rank = material_count * 1.0 + source_count * 1.5 + group.priority * 0.1
         scored.append((rank, group))
@@ -176,10 +301,11 @@ def build_active_topic_snapshots(
 
     db.flush()
     logger.info(
-        "active_topics built=%s window_h=%s clusters_scanned=%s",
+        "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s",
         len(created),
         window_hours,
         len(clusters),
+        skipped_picked,
     )
     return created
 
