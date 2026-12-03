@@ -17,19 +17,18 @@ class ManualLlmModel:
     tier: str  # cheap | mid | high
 
 
-# Manual theme-rewrite: только GPT-4.1 mini (стабильно / дешево). GPT-5 убраны —
-# ломали вызовы (max_tokens) и не нужны в редакторском контуре.
+# Manual theme-rewrite: только самая простая/дешёвая OpenAI-модель.
 MANUAL_LLM_MODELS: tuple[ManualLlmModel, ...] = (
     ManualLlmModel(
-        id="gpt-4.1-mini",
+        id="gpt-4o-mini",
         provider="openai",
-        label="GPT-4.1 mini (default)",
+        label="GPT-4o mini (default)",
         supports_reasoning_effort=False,
         tier="cheap",
     ),
 )
 
-DEFAULT_MANUAL_MODEL_ID = "gpt-4.1-mini"
+DEFAULT_MANUAL_MODEL_ID = "gpt-4o-mini"
 _BY_ID = {m.id: m for m in MANUAL_LLM_MODELS}
 
 
