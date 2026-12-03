@@ -21,15 +21,18 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db.base import Base
 from db.enums import (
+    ActiveTopicSnapshotStatus,
     DraftLockMode,
     DraftRevisionKind,
     DraftStatus,
     EditSignalCategory,
+    GenerationMode,
     PromptVersionStatus,
     QuarantineReason,
     SourceTier,
     SourceType,
     TagCategoryKind,
+    ThemeRewriteJobStatus,
     TopicStatus,
     UserRole,
 )
@@ -263,6 +266,11 @@ class Draft(Base):
     status: Mapped[DraftStatus] = mapped_column(
         String(20), nullable=False, default=DraftStatus.DRAFTING
     )
+    # auto = classic dispatch; manual = Актуальная тема pick.
+    generation_mode: Mapped[GenerationMode] = mapped_column(
+        String(16), nullable=False, default=GenerationMode.AUTO
+    )
+    generation_meta: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # ТЗ §4.15
     trace_id: Mapped[str] = mapped_column(String(64), nullable=False)
     prompt_version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("prompt_version.id"))
@@ -538,6 +546,53 @@ class LlmRotationModel(Base):
     model_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ActiveTopicSnapshot(Base):
+    """Hourly trend card for «Актуальная тема» (own RSS only)."""
+
+    __tablename__ = "active_topic_snapshot"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    built_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=6)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    material_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    source_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    headlines: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    member_refs: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    status: Mapped[ActiveTopicSnapshotStatus] = mapped_column(
+        String(16), nullable=False, default=ActiveTopicSnapshotStatus.ACTIVE
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ThemeRewriteJob(Base):
+    """Manual pick queue — rewrite only when dispatch.mode=manual."""
+
+    __tablename__ = "theme_rewrite_job"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    active_topic_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("active_topic_snapshot.id"), nullable=False
+    )
+    status: Mapped[ThemeRewriteJobStatus] = mapped_column(
+        String(16), nullable=False, default=ThemeRewriteJobStatus.QUEUED
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    angle: Mapped[str | None] = mapped_column(Text)
+    queued_by: Mapped[str | None] = mapped_column(String(255))
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cluster_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("news_cluster.id"))
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("draft.id"))
+    error: Mapped[str | None] = mapped_column(Text)
+    trace_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
 
 

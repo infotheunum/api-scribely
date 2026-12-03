@@ -109,6 +109,7 @@ def _drafts_query(
     generated_since: datetime | None,
     created_since: datetime | None,
     cursor: uuid.UUID | None,
+    generation_mode: str | None = None,
 ):
     stmt = (
         select(Draft)
@@ -120,6 +121,8 @@ def _drafts_query(
         )
         .where(Draft.status.in_(statuses))
     )
+    if generation_mode:
+        stmt = stmt.where(Draft.generation_mode == generation_mode)
     # None = no consume filter (re-pull today's queue until theunum promote).
     if consumed is True:
         stmt = stmt.where(DraftExportLog.draft_id.is_not(None))
@@ -158,6 +161,7 @@ def _list_export_drafts_impl(
     cursor: uuid.UUID | None,
     limit: int | None,
     language: ExportLanguage = "all",
+    generation_mode: str | None = None,
 ) -> DraftListResponse:
     generated_since, freshness, max_age_hours, freshness_source = merge_export_freshness_query(
         db,
@@ -183,6 +187,7 @@ def _list_export_drafts_impl(
         generated_since=cutoffs.content_generated_since,
         created_since=cutoffs.created_since,
         cursor=cursor,
+        generation_mode=generation_mode,
     )
     drafts = db.scalars(stmt.limit(effective_limit + 1)).unique().all()
     has_more = len(drafts) > effective_limit
@@ -269,9 +274,18 @@ def list_export_drafts(
             "Omit = rewrite.output_locales (default ru-only)."
         ),
     ),
+    generation_mode: str | None = Query(
+        None,
+        description="Filter: auto | manual (Актуальная тема)",
+    ),
 ) -> DraftListResponse:
     statuses = status_filter or DEFAULT_EXPORT_STATUSES
     export_language = resolve_export_language(db, language)
+    if generation_mode is not None and generation_mode not in ("auto", "manual"):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "generation_mode must be auto|manual",
+        )
     return _list_export_drafts_impl(
         request,
         db,
@@ -284,6 +298,7 @@ def list_export_drafts(
         cursor=cursor,
         limit=limit,
         language=export_language,
+        generation_mode=generation_mode,
     )
 
 
@@ -647,3 +662,286 @@ def integration_upsert_dispatch_pacing(
     )
     db.commit()
     return DispatchPacingOut(**_dispatch_pacing_payload(db))
+
+
+class DispatchModeOut(BaseModel):
+    mode: str
+    allowed_modes: list[str] = Field(default_factory=lambda: ["auto", "manual"])
+    updated_at: datetime | None = None
+    side_effects: dict = Field(default_factory=dict)
+
+
+class DispatchModeIn(BaseModel):
+    mode: str
+
+
+class ActiveTopicItemOut(BaseModel):
+    id: str
+    title: str
+    material_count: int
+    source_count: int
+    score: float
+    headlines: list[str] = Field(default_factory=list)
+
+
+class ActiveTopicsOut(BaseModel):
+    built_at: datetime | None
+    window_hours: int
+    mode: str
+    items: list[ActiveTopicItemOut]
+
+
+class ThemeRewriteIn(BaseModel):
+    active_topic_id: uuid.UUID
+    angle: str | None = None
+    queued_by: str | None = None
+
+
+class ThemeRewriteOut(BaseModel):
+    job_id: str
+    status: str
+    generation_mode: str = "manual"
+    title: str = ""
+    meta: dict = Field(default_factory=dict)
+
+
+class ThemeRewriteListOut(BaseModel):
+    items: list[ThemeRewriteOut]
+
+
+class ThemeRewriteCancelIn(BaseModel):
+    job_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+@router.get("/pipeline/dispatch-mode", response_model=DispatchModeOut)
+def integration_get_dispatch_mode(db: Session = Depends(get_db)) -> DispatchModeOut:
+    from common.dispatch_mode import get_dispatch_mode
+    from db.models import AppSetting
+
+    mode = get_dispatch_mode(db)
+    row = db.get(AppSetting, "dispatch.mode")
+    return DispatchModeOut(
+        mode=mode.value,
+        updated_at=row.updated_at if row else None,
+        side_effects={},
+    )
+
+
+@router.put("/pipeline/dispatch-mode", response_model=DispatchModeOut)
+def integration_put_dispatch_mode(
+    body: DispatchModeIn,
+    db: Session = Depends(get_db),
+) -> DispatchModeOut:
+    from datetime import UTC
+
+    from common.dispatch_mode import get_dispatch_mode, set_dispatch_mode
+    from db.enums import DispatchMode, ThemeRewriteJobStatus
+    from db.models import ThemeRewriteJob
+
+    try:
+        new_mode = DispatchMode(body.mode.strip().lower())
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "mode must be auto|manual",
+        ) from exc
+
+    previous = get_dispatch_mode(db)
+    set_dispatch_mode(db, new_mode)
+    cancelled = 0
+    if previous == DispatchMode.MANUAL and new_mode == DispatchMode.AUTO:
+        jobs = list(
+            db.scalars(
+                select(ThemeRewriteJob).where(
+                    ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED
+                )
+            )
+        )
+        now = datetime.now(UTC)
+        for job in jobs:
+            job.status = ThemeRewriteJobStatus.CANCELLED
+            job.finished_at = now
+            job.error = "cancelled: dispatch.mode switched to auto"
+        cancelled = len(jobs)
+
+    db.add(
+        AuditLog(
+            action="theunum_dispatch_mode_update",
+            entity_type="AppSetting",
+            entity_id="dispatch.mode",
+            details={
+                "before": previous.value,
+                "after": new_mode.value,
+                "cancelled_theme_queued": cancelled,
+                "source": "integration_api",
+            },
+            trace_id=get_trace_id(),
+        )
+    )
+    db.commit()
+    return DispatchModeOut(
+        mode=new_mode.value,
+        side_effects={"cancelled_theme_queued": cancelled},
+    )
+
+
+@router.get("/pipeline/active-topics", response_model=ActiveTopicsOut)
+def integration_list_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
+    from common.active_topics import list_active_topics
+    from common.dispatch_mode import get_dispatch_mode
+
+    built_at, window_hours, rows = list_active_topics(db)
+    return ActiveTopicsOut(
+        built_at=built_at,
+        window_hours=window_hours,
+        mode=get_dispatch_mode(db).value,
+        items=[
+            ActiveTopicItemOut(
+                id=str(row.id),
+                title=row.title,
+                material_count=row.material_count,
+                source_count=row.source_count,
+                score=float(row.score),
+                headlines=list(row.headlines or []),
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.post("/pipeline/active-topics/rebuild", response_model=ActiveTopicsOut)
+def integration_rebuild_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
+    from common.active_topics import build_active_topic_snapshots, list_active_topics
+    from common.dispatch_mode import get_dispatch_mode
+
+    build_active_topic_snapshots(db)
+    db.commit()
+    built_at, window_hours, rows = list_active_topics(db)
+    return ActiveTopicsOut(
+        built_at=built_at,
+        window_hours=window_hours,
+        mode=get_dispatch_mode(db).value,
+        items=[
+            ActiveTopicItemOut(
+                id=str(row.id),
+                title=row.title,
+                material_count=row.material_count,
+                source_count=row.source_count,
+                score=float(row.score),
+                headlines=list(row.headlines or []),
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.post(
+    "/pipeline/theme-rewrite",
+    response_model=ThemeRewriteOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def integration_enqueue_theme_rewrite(
+    body: ThemeRewriteIn,
+    db: Session = Depends(get_db),
+) -> ThemeRewriteOut:
+    from common.dispatch_mode import get_dispatch_mode, is_manual_dispatch
+    from common.generation_hours import effective_daily_limit
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+    from sqlalchemy import func
+
+    if not is_manual_dispatch(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="mode_is_auto")
+    topic = db.get(ActiveTopicSnapshot, body.active_topic_id)
+    if topic is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="active_topic_not_found")
+    if not topic.member_refs:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="active_topic_empty")
+
+    job = ThemeRewriteJob(
+        id=uuid.uuid4(),
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.QUEUED,
+        title=topic.title,
+        angle=body.angle,
+        queued_by=body.queued_by,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    from datetime import UTC
+    from zoneinfo import ZoneInfo
+
+    start = datetime.now(ZoneInfo("Europe/Minsk")).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).astimezone(UTC)
+    drafts_today = int(
+        db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
+    )
+    queued_waiting = int(
+        db.scalar(
+            select(func.count())
+            .select_from(ThemeRewriteJob)
+            .where(ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED)
+        )
+        or 0
+    )
+    return ThemeRewriteOut(
+        job_id=str(job.id),
+        status=job.status,
+        title=job.title,
+        meta={
+            "drafts_today": drafts_today,
+            "daily_limit": effective_daily_limit(db),
+            "queued_waiting": queued_waiting,
+            "mode": get_dispatch_mode(db).value,
+        },
+    )
+
+
+@router.get("/pipeline/theme-rewrite", response_model=ThemeRewriteListOut)
+def integration_list_theme_rewrite(
+    status_filter: list[str] | None = Query(None, alias="status"),
+    db: Session = Depends(get_db),
+) -> ThemeRewriteListOut:
+    from db.models import ThemeRewriteJob
+
+    stmt = select(ThemeRewriteJob).order_by(ThemeRewriteJob.queued_at.desc()).limit(100)
+    if status_filter:
+        stmt = stmt.where(ThemeRewriteJob.status.in_(status_filter))
+    rows = list(db.scalars(stmt))
+    return ThemeRewriteListOut(
+        items=[
+            ThemeRewriteOut(
+                job_id=str(row.id),
+                status=row.status,
+                title=row.title or "",
+                meta={"active_topic_id": str(row.active_topic_id), "angle": row.angle},
+            )
+            for row in rows
+        ]
+    )
+
+
+@router.delete("/pipeline/theme-rewrite")
+def integration_cancel_theme_rewrite(
+    body: ThemeRewriteCancelIn,
+    db: Session = Depends(get_db),
+) -> dict:
+    from datetime import UTC
+
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import ThemeRewriteJob
+
+    cancelled = 0
+    now = datetime.now(UTC)
+    for job_id in body.job_ids:
+        job = db.get(ThemeRewriteJob, job_id)
+        if job is None or job.status != ThemeRewriteJobStatus.QUEUED:
+            continue
+        job.status = ThemeRewriteJobStatus.CANCELLED
+        job.finished_at = now
+        job.error = "cancelled_by_api"
+        cancelled += 1
+    db.commit()
+    return {"cancelled": cancelled}

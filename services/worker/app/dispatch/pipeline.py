@@ -7,6 +7,7 @@ from threading import Lock
 from zoneinfo import ZoneInfo
 
 import grpc
+from common.dispatch_mode import is_auto_dispatch
 from common.fulltext import probe_page_sponsor_marker
 from common.generation_hours import (
     effective_daily_limit,
@@ -21,7 +22,7 @@ from common.sponsor_markers import find_sponsor_marker
 from common.token_usage import TokenUsage
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
 from db.app_settings import get_setting, set_setting
-from db.enums import DraftRevisionKind, QuarantineReason
+from db.enums import DraftRevisionKind, GenerationMode, QuarantineReason
 from db.models import ClusterContext, ClusterQuarantine, Draft, NewsCluster
 from scribely.rewrite.v1 import rewrite_pb2
 from sqlalchemy import func, select
@@ -273,6 +274,9 @@ def _persist_draft(
     )
     if tokens.total_tokens or tokens.prompt_tokens or tokens.completion_tokens:
         record_token_usage(db, tokens, calls=1 if enrich_usage is None else 2)
+    draft.generation_mode = GenerationMode.AUTO
+    if not draft.generation_meta:
+        draft.generation_meta = {}
     return draft
 
 
@@ -284,6 +288,9 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
     MAX_ATTEMPTS exhausted server-side) surfaces here as a gRPC error. A
     second failed attempt defers that cluster for six hours so one bad item
     cannot consume every minute of dispatch capacity."""
+    if not is_auto_dispatch(db):
+        record_dispatch_cycle_result(db, dispatched=0, failed=0)
+        return {"dispatched": 0, "failed": 0, "skipped": "mode_manual"}
     settings = settings or WorkerSettings()
     batch_size = max(1, int(get_setting(db, BATCH_SIZE_SETTING_KEY, DISPATCH_BATCH_SIZE)))
     daily_limit = effective_daily_limit(db)
