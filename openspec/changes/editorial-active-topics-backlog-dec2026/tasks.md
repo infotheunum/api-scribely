@@ -1,0 +1,42 @@
+# Tasks: editorial-active-topics-backlog-dec2026
+
+## Wave A — UX gaps (быстрые wins)
+
+- [ ] **A1.** M2M: return topic to ACTIVE after failed/cancelled job + Admin
+      кнопки «Вернуть в список» / «Повторить» на failed jobs
+      (`active_topics` + `theme_pipeline` + `[admin]` ActiveTopicsPage)
+- [ ] **A2.** `[admin]` Порядок меню News: Статьи → Черновики AI →
+      Актуальная тема (`AdminSidebar.tsx`)
+- [ ] **A3.** Убрать `gpt-4o-mini` из `manual_llm_catalog`; default
+      `gpt-4.1-mini`; legacy map; тесты catalog; `[admin]` убедиться что
+      селект подхватывает новый default
+- [ ] **A4.** Проверить manual rebuild UX (статус/ошибка); только polish
+      если дыры
+
+## Wave B — RU titles
+
+- [ ] **B1.** Helper `ensure_ru_topic_title` + detect already-RU
+- [ ] **B2.** Встроить в `build_active_topic_snapshots` (hourly + rebuild)
+- [ ] **B3.** Тесты (mock translate); лимит cost/latency в design окне
+
+## Wave C — Latency + structure
+
+- [ ] **C1.** Setting `dispatch.theme_max_sources` + selection by tier/body
+- [ ] **C2.** Parallel fulltext fetch in theme materialize
+- [ ] **C3.** Stage timing logs / meta on theme jobs
+- [ ] **C4.** Prompt/style_guide: H2 for long-form only; тест на format
+- [ ] **C5.** Замер до/после на 3–5 реальных theme jobs (зафиксировать
+      в PR / audit note)
+
+## Wave D — Process (no code gate)
+
+- [ ] **D1.** Продолжить редакционный аудит по
+      `docs/Аудит_Качества_Рерайта_Дек2026.md` (п.8 ТЗ) — вне этого PR
+
+## Order of PRs
+
+1. A2 admin-only (можно параллельно)
+2. A3 catalog (api-scribely → admin)
+3. A1 retry/return (api + admin)
+4. B1–B3 RU titles
+5. C1–C5 latency/structure
