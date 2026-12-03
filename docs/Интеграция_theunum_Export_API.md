@@ -919,6 +919,11 @@ Mutex rewrite-режимов и ручной выбор трендов из **с
 | POST | `/pipeline/theme-rewrite` | Поставить тему в очередь (409 если mode=auto) |
 | GET/DELETE | `/pipeline/theme-rewrite` | Список / cancel queued jobs |
 
+**Push в Unum (worker):** при смене статуса job (`in_flight` / `done` / `failed`) Scribely
+POST ` {THEUNUM_API_BASE_URL}/api/v1/webhooks/scribely/theme-rewrite` (Bearer
+`THEUNUM_API_TOKEN` или `THEUNUM_INTEGRATION_TOKEN`). Unum → AdminRealtime
+`scribely.theme_rewrite`; на `done` тянет черновик в локальную QA-таблицу.
+
 В карточках Export (`GET /drafts`) поля:
 
 - `generation_mode`: `auto` \| `manual`
