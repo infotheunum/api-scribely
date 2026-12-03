@@ -8,9 +8,11 @@ from datetime import UTC, datetime, timedelta
 
 import grpc
 from common.dispatch_mode import is_manual_dispatch
+from common.fulltext import fetch_full_text
 from common.generation_hours import effective_daily_limit, record_manual_burst_draft
 from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.llm_token_totals import record_token_usage
+from common.rewrite_body_limits import SPARSE_SOURCE_CHARS
 from common.theunum_draft_webhook import notify_draft_ready
 from common.theunum_theme_webhook import notify_theme_rewrite
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
@@ -46,6 +48,24 @@ logger = logging.getLogger(__name__)
 THEME_TTL_HOURS_KEY = "dispatch.theme_queue_ttl_hours"
 DEFAULT_THEME_TTL_HOURS = 24
 THEME_BATCH_SIZE = 1
+# Theme cards must clear sparse band after fulltext — иначе ~600 chars of water.
+THEME_MIN_SOURCE_CHARS = SPARSE_SOURCE_CHARS
+
+
+def _resolve_theme_article_body(
+    *, url: str, body: str, is_full_text: bool
+) -> tuple[str, bool]:
+    """Prefer stored full text; otherwise fetch the article page before rewrite."""
+    text = (body or "").strip()
+    if is_full_text and len(text) >= THEME_MIN_SOURCE_CHARS:
+        return text, True
+    if url.startswith("http"):
+        fetched = fetch_full_text(url)
+        if fetched:
+            fetched = fetched.strip()
+            if len(fetched) > len(text):
+                return fetched, True
+    return text, bool(is_full_text) and len(text) > 500
 
 
 def _manual_source(db: Session) -> Source:
@@ -169,20 +189,28 @@ def _materialize_cluster_for_job(
     db.add(cluster)
     db.flush()
 
+    seen_urls: set[str] = set()
     for ref in topic.member_refs:
         raw_id = ref.get("raw_item_id")
         original = db.get(RawItem, uuid.UUID(str(raw_id))) if raw_id else None
         title = (original.title if original else ref.get("title")) or topic.title
         url = (original.url if original else ref.get("url")) or f"theme://{job.id}/{raw_id}"
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
         body = (original.body if original else "") or ""
         language = (original.language if original else ref.get("language")) or "en"
+        was_full = bool(original.is_full_text) if original else len(body) > 500
+        body, is_full = _resolve_theme_article_body(
+            url=url, body=body, is_full_text=was_full
+        )
         item = RawItem(
             source_id=manual.id,
             external_id=f"theme-{job.id}-{raw_id or uuid.uuid4()}",
             url=url,
             title=title,
             body=body,
-            is_full_text=bool(original.is_full_text) if original else len(body) > 500,
+            is_full_text=is_full,
             language=language,
             is_manual_inject=True,
             trace_id=trace_id,
@@ -198,6 +226,17 @@ def _materialize_cluster_for_job(
         .options(joinedload(NewsCluster.raw_items).joinedload(RawItem.source))
     )
     assert cluster is not None
+    total_chars = sum(len((item.body or "").strip()) for item in cluster.raw_items)
+    if total_chars < THEME_MIN_SOURCE_CHARS:
+        raise ValueError(
+            f"theme_sources_too_thin:{total_chars}<{THEME_MIN_SOURCE_CHARS}"
+        )
+    logger.info(
+        "theme materialize job=%s materials=%s source_chars=%s",
+        job.id,
+        len(cluster.raw_items),
+        total_chars,
+    )
     return cluster
 
 
@@ -362,6 +401,17 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     notify_theme_rewrite(job)
                     failed += 1
                 logger.exception("theme rewrite failed job=%s", job.id if job else None)
+            except ValueError as exc:
+                db.rollback()
+                job = db.get(ThemeRewriteJob, job.id)
+                if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
+                    job.status = ThemeRewriteJobStatus.FAILED
+                    job.error = str(exc)[:500]
+                    job.finished_at = datetime.now(UTC)
+                    db.commit()
+                    notify_theme_rewrite(job)
+                    failed += 1
+                logger.warning("theme rewrite rejected job=%s err=%s", job.id if job else None, exc)
             except Exception:
                 db.rollback()
                 job = db.get(ThemeRewriteJob, job.id)
