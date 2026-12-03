@@ -39,22 +39,55 @@ def test_call_anthropic_returns_text(monkeypatch):
 
 
 def test_call_openai_returns_content(monkeypatch):
-    monkeypatch.setattr(
-        "rewrite_app.rewrite.provider_clients.httpx.post",
-        lambda *a, **k: _Resp(
+    seen = {}
+
+    def _post(url, **kw):
+        seen["json"] = kw.get("json")
+        return _Resp(
             {
                 "model": "gpt-4o-mini",
                 "choices": [{"message": {"content": '{"b":2}'}}],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12},
             }
-        ),
-    )
+        )
+
+    monkeypatch.setattr("rewrite_app.rewrite.provider_clients.httpx.post", _post)
     content, model, usage = call_openai(
         api_key="k", model="gpt-4o-mini", system_prompt="s", user_prompt="u"
     )
     assert content == '{"b":2}'
     assert model == "gpt-4o-mini"
     assert usage.total_tokens == 12
+    assert "max_tokens" in seen["json"]
+    assert "max_completion_tokens" not in seen["json"]
+
+
+def test_call_openai_gpt5_uses_max_completion_tokens(monkeypatch):
+    seen = {}
+
+    def _post(url, **kw):
+        seen["json"] = kw.get("json")
+        return _Resp(
+            {
+                "model": "gpt-5-mini",
+                "choices": [{"message": {"content": '{"ok":1}'}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        )
+
+    monkeypatch.setattr("rewrite_app.rewrite.provider_clients.httpx.post", _post)
+    content, model, _usage = call_openai(
+        api_key="k",
+        model="gpt-5-mini",
+        system_prompt="s",
+        user_prompt="u",
+        reasoning_effort="low",
+    )
+    assert content == '{"ok":1}'
+    assert model == "gpt-5-mini"
+    assert seen["json"]["max_completion_tokens"] == 4096
+    assert "max_tokens" not in seen["json"]
+    assert seen["json"]["reasoning_effort"] == "low"
 
 
 def test_call_qwen_uses_dashscope_url(monkeypatch):
