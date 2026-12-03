@@ -63,7 +63,7 @@ Europe/Minsk, рабочие часы (например 08:00–20:00):
 
 | Параметр | Рекомендация MVP |
 |----------|------------------|
-| Cron | `0 8-20 * * 1-5` (или 7 дней — настройка AppSetting) |
+| Cron | `0 8-17 * * *` Europe/Minsk (только при `dispatch.mode=manual`) |
 | Окно | скользящие **6 часов** *на момент прогона* (как идея окна в AA, но **пересчёт каждый час**) |
 | Вход | только свои RSS: свежие `RawItem` / `NewsCluster` + embedding (активные `Source` в реестре) |
 | Выход | строки снимка `active_topic_snapshot` + API для Unum |
@@ -308,4 +308,4 @@ sequenceDiagram
 2. Cron 08–20 только будни?
 3. `min_materials` / `min_sources` (старт: 3 / 2)?
 
-**Дефолты:** окно 6ч; cron 08–20 Europe/Minsk; min 3 / 2; default mode `auto`.
+**Дефолты:** окно 6ч; cron 08–17 Europe/Minsk; min 3 / 2; default mode `auto`.
