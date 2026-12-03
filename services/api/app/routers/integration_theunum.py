@@ -967,12 +967,39 @@ def integration_list_theme_rewrite(
     status_filter: list[str] | None = Query(None, alias="status"),
     db: Session = Depends(get_db),
 ) -> ThemeRewriteListOut:
-    from db.models import ThemeRewriteJob
+    from datetime import UTC
+    from zoneinfo import ZoneInfo
+
+    from common.dispatch_mode import get_dispatch_mode
+    from common.generation_hours import effective_daily_limit
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import Draft, ThemeRewriteJob
+    from sqlalchemy import func
 
     stmt = select(ThemeRewriteJob).order_by(ThemeRewriteJob.queued_at.desc()).limit(100)
     if status_filter:
         stmt = stmt.where(ThemeRewriteJob.status.in_(status_filter))
     rows = list(db.scalars(stmt))
+    start = datetime.now(ZoneInfo("Europe/Minsk")).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).astimezone(UTC)
+    drafts_today = int(
+        db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
+    )
+    queued_waiting = int(
+        db.scalar(
+            select(func.count())
+            .select_from(ThemeRewriteJob)
+            .where(ThemeRewriteJob.status == ThemeRewriteJobStatus.QUEUED)
+        )
+        or 0
+    )
+    list_meta = {
+        "drafts_today": drafts_today,
+        "daily_limit": effective_daily_limit(db),
+        "queued_waiting": queued_waiting,
+        "mode": get_dispatch_mode(db).value,
+    }
     return ThemeRewriteListOut(
         items=[
             ThemeRewriteOut(
@@ -983,7 +1010,11 @@ def integration_list_theme_rewrite(
                 error=row.error,
                 llm_model=row.llm_model,
                 reasoning_effort=row.reasoning_effort,
-                meta={"active_topic_id": str(row.active_topic_id), "angle": row.angle},
+                meta={
+                    **list_meta,
+                    "active_topic_id": str(row.active_topic_id),
+                    "angle": row.angle,
+                },
             )
             for row in rows
         ]
