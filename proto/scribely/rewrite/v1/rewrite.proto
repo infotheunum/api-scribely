@@ -213,6 +213,11 @@ message RewriteClusterRequest {
   // Optional manual override (Актуальная тема). Empty = service defaults.
   string llm_model = 5;
   string reasoning_effort = 6; // minimal|low|medium|high for GPT-5*
+  // Optional ThemeRewriteJob id — rejected title/body is written to
+  // theme_rewrite_job.result_preview before FAILED_PRECONDITION abort so
+  // Unum Queue «Подробности» can show the generated text (gRPC trailing
+  // metadata is unreliable across abort()).
+  string theme_job_id = 7;
 }
 
 message RewriteClusterResponse {
