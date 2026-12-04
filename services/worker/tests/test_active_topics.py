@@ -79,7 +79,7 @@ def test_build_active_topics_counts_materials_and_sources(clean_db, monkeypatch)
 
     built_at, window, listed = list_active_topics(clean_db)
     assert built_at is not None
-    assert window == 6
+    assert window == 3
     assert listed
 
 
@@ -234,6 +234,37 @@ def test_list_hides_legacy_active_overlapping_done_job(clean_db):
     assert listed == []
     clean_db.refresh(twin)
     assert twin.status == ActiveTopicSnapshotStatus.PICKED
+
+
+def test_fresher_story_ranks_above_stale_volume(clean_db, monkeypatch):
+    """Hourly list should prefer a fresh thin story over an aging fat one."""
+    from datetime import UTC, datetime, timedelta
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    sources_old = _add_sources(clean_db, prefix="old", count=4)
+    sources_new = _add_sources(clean_db, prefix="new", count=3)
+    emb_old = [1.0] + [0.0] * 15
+    emb_new = [0.0, 1.0] + [0.0] * 14
+    moment = datetime.now(UTC)
+    _add_clusters(clean_db, sources=sources_old, prefix="old", emb=emb_old)
+    _add_clusters(clean_db, sources=sources_new, prefix="new", emb=emb_new)
+    # Age the high-volume story; keep the other fresh.
+    from db.models import RawItem
+    from sqlalchemy import select
+
+    for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("old-%"))):
+        item.fetched_at = moment - timedelta(hours=2, minutes=30)
+    for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("new-%"))):
+        item.fetched_at = moment - timedelta(minutes=10)
+    clean_db.commit()
+
+    rows = build_active_topic_snapshots(clean_db, now=moment)
+    clean_db.commit()
+    assert len(rows) >= 2
+    assert rows[0].title.startswith("Тема: new")
 
 
 def test_rebuild_keeps_unrelated_topic_after_pick(clean_db):

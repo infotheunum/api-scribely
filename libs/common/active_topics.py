@@ -35,6 +35,8 @@ DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
 DEFAULT_PICK_RETENTION_HOURS = 48
+# Weight of freshness vs volume so hourly rebuild prefers newer stories.
+_RECENCY_RANK_WEIGHT = 10.0
 # Jaccard overlap of cluster/url keys vs a picked topic → skip on rebuild.
 _PICK_OVERLAP_FLOOR = 0.45
 
@@ -146,6 +148,35 @@ def _cluster_embedding(cluster: NewsCluster) -> list[float] | None:
         if item.embedding:
             return list(item.embedding)
     return None
+
+
+def _item_timestamp(item: RawItem) -> datetime | None:
+    ts = item.fetched_at or item.published_at
+    if ts is None:
+        return None
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=UTC)
+    return ts
+
+
+def _group_newest_at(group: _TopicGroup) -> datetime | None:
+    newest: datetime | None = None
+    for item in group.items:
+        ts = _item_timestamp(item)
+        if ts is None:
+            continue
+        if newest is None or ts > newest:
+            newest = ts
+    return newest
+
+
+def _recency_rank_boost(newest: datetime | None, *, moment: datetime, window_hours: int) -> float:
+    """0 when oldest-in-window; full weight when just fetched."""
+    if newest is None or window_hours <= 0:
+        return 0.0
+    age_h = max(0.0, (moment - newest).total_seconds() / 3600.0)
+    freshness = max(0.0, 1.0 - age_h / float(window_hours))
+    return freshness * _RECENCY_RANK_WEIGHT
 
 
 def _best_title(items: list[RawItem]) -> str:
@@ -470,15 +501,26 @@ def build_active_topic_snapshots(
     created: list[ActiveTopicSnapshot] = []
     scored: list[tuple[float, _TopicGroup]] = []
     skipped_picked = 0
+    skipped_stale = 0
     for group in groups:
         material_count = len(group.items)
         source_count = len(group.source_ids)
         if material_count < min_materials or source_count < min_sources:
             continue
+        newest = _group_newest_at(group)
+        # Drop stories whose freshest material is outside the lookback window.
+        if newest is None or newest < since:
+            skipped_stale += 1
+            continue
         if _overlaps_claimed(_group_claim_keys(group), claimed):
             skipped_picked += 1
             continue
-        rank = material_count * 1.0 + source_count * 1.5 + group.priority * 0.1
+        rank = (
+            material_count * 1.0
+            + source_count * 1.5
+            + group.priority * 0.1
+            + _recency_rank_boost(newest, moment=moment, window_hours=window_hours)
+        )
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
@@ -564,11 +606,12 @@ def build_active_topic_snapshots(
     stats = cache_stats()
     logger.info(
         "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s "
-        "title_reused=%s title_translated=%s title_cache=%s",
+        "skipped_stale=%s title_reused=%s title_translated=%s title_cache=%s",
         len(created),
         window_hours,
         len(clusters),
         skipped_picked,
+        skipped_stale,
         reused,
         translated,
         stats,
