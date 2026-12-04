@@ -13,6 +13,7 @@ REASON_OPENROUTER_PAYMENT_REQUIRED = "openrouter_payment_required"
 REASON_OPENROUTER_AUTH_FAILED = "openrouter_auth_failed"
 REASON_OPENROUTER_NO_KEYS = "openrouter_no_keys_configured"
 REASON_REWRITE_VALIDATION_FAILED = "rewrite_validation_failed"
+REASON_REWRITE_BODY_TOO_SHORT = "rewrite_body_too_short"
 REASON_DISPATCH_DISABLED = "dispatch_disabled"
 REASON_INGESTION_DISABLED = "ingestion_disabled"
 REASON_REWRITE_UNAVAILABLE = "rewrite_unavailable"
@@ -58,9 +59,57 @@ def resolve_integration_error_code(message: str) -> str:
     return classify_openrouter_message(body or message)
 
 
+def is_body_too_short_message(message: str) -> bool:
+    """True when LLM output failed the body length hard floor."""
+    lower = (message or "").lower()
+    return "must be at least" in lower and (
+        "body_en" in lower or "body_ru" in lower or "body_" in lower
+    )
+
+
+def theme_editor_error_message(message: str, *, reason_code: str | None = None) -> str:
+    """Human copy for Unum Queue under a failed theme card."""
+    code = reason_code or resolve_integration_error_code(message)
+    if code == REASON_REWRITE_BODY_TOO_SHORT or is_body_too_short_message(message):
+        # Prefer concrete got/min when present: body_ru must be at least 1500 chars (got 1431)
+        detail = ""
+        lower = (message or "").lower()
+        for field in ("body_ru", "body_en"):
+            if field in lower:
+                detail = f" ({field})"
+                break
+        return (
+            f"Короткий текст{detail} — черновик не принят. "
+            "Перегенерируйте вручную или пропустите тему."
+        )
+    if code == REASON_REWRITE_VALIDATION_FAILED:
+        return (
+            "Черновик не прошёл валидацию. "
+            "Перегенерируйте вручную или пропустите тему."
+        )
+    _, rest = parse_integration_error_detail(message or "")
+    return (rest or message or "Ошибка генерации.")[:500]
+
+
+def resolve_theme_job_reason(error: str | None) -> str | None:
+    """Recover reason_code from stored theme job error (human or tagged)."""
+    if not error:
+        return None
+    code, _ = parse_integration_error_detail(error)
+    if code:
+        return code
+    if error.startswith("Короткий текст"):
+        return REASON_REWRITE_BODY_TOO_SHORT
+    if error.startswith("Черновик не прошёл валидацию"):
+        return REASON_REWRITE_VALIDATION_FAILED
+    return resolve_integration_error_code(error)
+
+
 def classify_openrouter_message(message: str) -> str:
     """Map OpenRouter / gRPC error text to an integration reason_code."""
     lower = message.lower()
+    if is_body_too_short_message(lower):
+        return REASON_REWRITE_BODY_TOO_SHORT
     if any(
         token in lower
         for token in (
@@ -107,7 +156,11 @@ def human_reason_message(reason_code: str, *, detail: str | None = None) -> str:
         REASON_REWRITE_VALIDATION_FAILED: (
             "LLM вернул черновик, который не прошёл валидацию "
             f"(длина body ≥{BODY_MIN_CHARS} символов, формат). "
-            "Кластер уйдёт в retry."
+            "Авто-retry отключён — перегенерируйте вручную или пропустите."
+        ),
+        REASON_REWRITE_BODY_TOO_SHORT: (
+            f"Короткий текст (ниже hard-min {BODY_MIN_CHARS}). "
+            "Авто-дожим длины отключён — перегенерируйте вручную или пропустите."
         ),
         REASON_OPENROUTER_KEYS_EXHAUSTED: (
             "Все LLM-слоты исчерпаны — проверьте OPENROUTER_KEY_1..3, "

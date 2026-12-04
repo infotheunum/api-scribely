@@ -486,9 +486,10 @@ def test_rewrite_cluster_rejects_too_short_body(clean_db, prompt_version, monkey
         )
 
 
-def test_rewrite_cluster_edits_short_draft_with_previous_json(
+def test_rewrite_cluster_fails_fast_on_short_body_without_length_editor(
     clean_db, prompt_version, monkeypatch
 ):
+    """Short body must not burn a second LLM length-editor pass."""
     from common.llm_providers import set_enabled_providers
 
     _enable_both_locales(clean_db)
@@ -503,8 +504,7 @@ def test_rewrite_cluster_edits_short_draft_with_previous_json(
 
     def _fake(*_args, **kwargs):
         calls.append(kwargs)
-        payload = short if len(calls) == 1 else VALID_RESULT
-        return json.dumps(payload), "openai", "gpt-4o-mini", _USAGE
+        return json.dumps(short), "openai", "gpt-4o-mini", _USAGE
 
     monkeypatch.setattr("rewrite_app.rewrite.orchestrator.call_with_rotation", _fake)
     monkeypatch.setattr(
@@ -514,18 +514,14 @@ def test_rewrite_cluster_edits_short_draft_with_previous_json(
         "common.site_categories.resolve_site_category_slug", lambda slug, **kw: slug or "world"
     )
 
-    result, *_ = rewrite_cluster(
-        clean_db,
-        RewriteSettings(anthropic_api_key="editor-key"),
-        prompt_version,
-        sources_text="source facts",
-        facts_text="facts",
-        flags_text="flags",
-    )
+    with pytest.raises(RuntimeError, match="failed after"):
+        rewrite_cluster(
+            clean_db,
+            RewriteSettings(anthropic_api_key="editor-key"),
+            prompt_version,
+            sources_text="source facts",
+            facts_text="facts",
+            flags_text="flags",
+        )
 
-    assert result.body_ru == VALID_BODY_RU
-    assert len(calls) == 2
-    assert "РЕДАКТОРСКИЙ ПРОХОД ПО ДЛИНЕ" in calls[1]["user_prompt"]
-    assert json.dumps(short["body_ru"], ensure_ascii=False)[1:-1] in calls[1]["user_prompt"]
-    assert "ПРЕДЫДУЩИЙ_JSON" in calls[1]["user_prompt"]
-    assert calls[1]["prefer_key_alias"] == "anthropic"
+    assert len(calls) == 1

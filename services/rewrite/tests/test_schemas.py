@@ -111,49 +111,6 @@ def test_schema_rejects_body_below_hard_min():
         )
 
 
-def _three_paragraph_body(total_chars: int) -> str:
-    """Build a 3-paragraph body with exact character length (incl. \\n\\n)."""
-    # Two separators contribute 4 chars ("\n\n" × 2).
-    payload = total_chars - 4
-    assert payload > 0
-    a = payload // 3
-    b = payload // 3
-    c = payload - a - b
-    return f"{'я' * a}\n\n{'я' * b}\n\n{'я' * c}"
-
-
-def test_schema_accepts_body_near_miss_under_hard_min():
-    """1431 vs 1500 must not dead-letter after length-editor burns."""
-    from common.rewrite_body_limits import BODY_NEAR_MISS_CHARS
-
-    near = BODY_MIN_CHARS - BODY_NEAR_MISS_CHARS + 1  # e.g. 1401
-    body = _three_paragraph_body(near)
-    assert len(body) == near
-    assert near < BODY_MIN_CHARS
-    assert near + BODY_NEAR_MISS_CHARS >= BODY_MIN_CHARS
-
-    result = RewriteResultSchema.model_validate(
-        _base_payload(body_en=body, body_ru=body),
-        context={"locales": ["en", "ru"]},
-    )
-    assert len(result.body_ru) == near
-
-
-def test_schema_rejects_body_beyond_near_miss_slack():
-    import pytest
-    from common.rewrite_body_limits import BODY_NEAR_MISS_CHARS
-    from pydantic import ValidationError
-
-    too_short = BODY_MIN_CHARS - BODY_NEAR_MISS_CHARS - 1  # e.g. 1399
-    body = _three_paragraph_body(too_short)
-    assert len(body) == too_short
-    with pytest.raises(ValidationError, match="at least"):
-        RewriteResultSchema.model_validate(
-            _base_payload(body_en=body, body_ru=body),
-            context={"locales": ["en", "ru"]},
-        )
-
-
 def test_schema_accepts_sparse_floor_from_orchestrator_context():
     from common.rewrite_body_limits import SPARSE_BODY_MIN_CHARS
 

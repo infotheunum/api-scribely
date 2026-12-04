@@ -11,6 +11,7 @@ from common.dispatch_mode import is_manual_dispatch
 from common.fulltext import fetch_full_text
 from common.generation_hours import effective_daily_limit, record_manual_burst_draft
 from common.grpc_client import build_rewrite_channel, rewrite_stub
+from common.integration_reasons import theme_editor_error_message
 from common.llm_token_totals import record_token_usage
 from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
 from common.theunum_draft_webhook import notify_draft_ready
@@ -535,7 +536,10 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 job = db.get(ThemeRewriteJob, job.id)
                 if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
-                    job.error = f"grpc:{exc.code()}:{exc.details()}"
+                    # Editor-facing copy for Unum Queue (retry / skip) — not raw gRPC.
+                    job.error = theme_editor_error_message(
+                        f"grpc:{exc.code()}:{exc.details()}"
+                    )[:500]
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
@@ -546,7 +550,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 job = db.get(ThemeRewriteJob, job.id)
                 if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
-                    job.error = str(exc)[:500]
+                    job.error = theme_editor_error_message(str(exc))[:500]
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
@@ -557,7 +561,9 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 job = db.get(ThemeRewriteJob, job.id)
                 if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
-                    job.error = f"unexpected_error:{type(exc).__name__}:{exc}"[:500]
+                    job.error = theme_editor_error_message(
+                        f"unexpected_error:{type(exc).__name__}:{exc}"
+                    )[:500]
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)

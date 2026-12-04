@@ -26,6 +26,32 @@ def test_theme_rewrite_payload_serializes_job() -> None:
     assert payload["status"] == "done"
     assert payload["draft_id"] == job.draft_id
     assert payload["generation_mode"] == "manual"
+    assert payload["can_retry"] is False
+    assert payload["reason_code"] is None
+
+
+def test_theme_rewrite_payload_short_body_failure_hints() -> None:
+    job = SimpleNamespace(
+        id="11111111-1111-1111-1111-111111111111",
+        status="failed",
+        title="Short",
+        active_topic_id=None,
+        draft_id=None,
+        angle=None,
+        error=(
+            "Короткий текст (body_ru) — черновик не принят. "
+            "Перегенерируйте вручную или пропустите тему."
+        ),
+        queued_by=None,
+        queued_at=None,
+        started_at=None,
+        finished_at=None,
+        trace_id=None,
+    )
+    payload = theme_rewrite_payload(job)
+    assert payload["can_retry"] is True
+    assert payload["can_skip"] is True
+    assert payload["reason_code"] == "rewrite_body_too_short"
 
 
 def test_notify_skips_without_url(monkeypatch) -> None:
