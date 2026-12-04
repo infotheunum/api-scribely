@@ -51,6 +51,7 @@ def test_theme_rewrite_payload_short_body_failure_hints() -> None:
     payload = theme_rewrite_payload(job)
     assert payload["can_retry"] is True
     assert payload["can_skip"] is True
+    assert payload["can_accept"] is False
     assert payload["reason_code"] == "rewrite_body_too_short"
     assert payload["generation_attempt"] == 1
 
