@@ -63,6 +63,10 @@ PICK_RETENTION_HOURS_KEY = "dispatch.active_topics_pick_retention_hours"
 # Re-surface previous ACTIVE cards when the lookback window is thin.
 CARRY_HOURS_KEY = "dispatch.active_topics_carry_hours"
 LIST_FLOOR_KEY = "dispatch.active_topics_list_floor"
+# Throttle empty-list auto-rebuild from GET active-topics (seconds).
+AUTO_REBUILD_COOLDOWN_KEY = "dispatch.active_topics_auto_rebuild_cooldown_sec"
+DEFAULT_AUTO_REBUILD_COOLDOWN_SEC = 120
+LAST_AUTO_REBUILD_AT_KEY = "dispatch.active_topics_last_auto_rebuild_at"
 
 # Rolling lookback: wide enough that quiet RSS hours do not empty Trends,
 # while recency boost still puts the freshest stories first.
@@ -687,6 +691,15 @@ def build_active_topic_snapshots(
             .order_by(ActiveTopicSnapshot.score.desc())
         )
     )
+    # ACTIVE rows that list/carry would actually show (not claimed, not sponsored).
+    carryable_previous = [
+        old
+        for old in previous_active
+        if not _snapshot_looks_sponsored(db, old)
+        and not _overlaps_claimed(
+            member_claim_keys(old.member_refs, title=old.title), claimed
+        )
+    ]
 
     scored: list[tuple[float, _TopicGroup]] = []
     skipped_picked = 0
@@ -713,9 +726,10 @@ def build_active_topic_snapshots(
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
-    # Starvation: short window emptied (or only claimed cards left) and nothing
-    # to carry → widen lookback once with softer floors so Trends is not blank.
-    if not scored and not previous_active and window_hours < STARVATION_WINDOW_HOURS:
+    # Starvation: short window emptied and nothing carryable → widen lookback.
+    # previous_active alone is not enough: list hides claimed twins and Trends
+    # stayed blank while starvation refused to run.
+    if not scored and not carryable_previous and window_hours < STARVATION_WINDOW_HOURS:
         starve_since = moment - timedelta(hours=STARVATION_WINDOW_HOURS)
         starve_min_m = min(min_materials, STARVATION_MIN_MATERIALS)
         starve_min_s = min(min_sources, STARVATION_MIN_SOURCES)
@@ -1033,6 +1047,38 @@ def _finish_active_topic_snapshots(
         stats,
     )
     return created
+
+
+def should_auto_rebuild_empty_trends(db: Session, *, now: datetime | None = None) -> bool:
+    """True when Trends list is empty and cooldown since last auto-rebuild elapsed."""
+    moment = now or datetime.now(UTC)
+    cooldown = max(
+        30,
+        int(get_setting(db, AUTO_REBUILD_COOLDOWN_KEY, DEFAULT_AUTO_REBUILD_COOLDOWN_SEC)),
+    )
+    raw = get_setting(db, LAST_AUTO_REBUILD_AT_KEY, "")
+    if raw:
+        try:
+            last = datetime.fromisoformat(str(raw))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            if moment - last < timedelta(seconds=cooldown):
+                return False
+        except ValueError:
+            pass
+    return True
+
+
+def mark_auto_rebuild_started(db: Session, *, now: datetime | None = None) -> None:
+    from db.app_settings import set_setting
+
+    moment = now or datetime.now(UTC)
+    set_setting(
+        db,
+        LAST_AUTO_REBUILD_AT_KEY,
+        moment.isoformat(),
+        description="Last empty-Trends auto-rebuild kick (UTC ISO).",
+    )
 
 
 def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTopicSnapshot]]:

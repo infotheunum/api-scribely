@@ -808,11 +808,24 @@ def integration_put_dispatch_mode(
 
 
 @router.get("/pipeline/active-topics", response_model=ActiveTopicsOut)
-def integration_list_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
-    from common.active_topics import list_active_topics
+def integration_list_active_topics(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> ActiveTopicsOut:
+    from common.active_topics import (
+        list_active_topics,
+        mark_auto_rebuild_started,
+        should_auto_rebuild_empty_trends,
+    )
     from common.dispatch_mode import get_dispatch_mode
 
     built_at, window_hours, rows = list_active_topics(db)
+    # Empty Trends: kick a background rebuild (throttled) so editors are not
+    # stuck until the hourly tick — starvation fill runs inside rebuild.
+    if not rows and should_auto_rebuild_empty_trends(db):
+        mark_auto_rebuild_started(db)
+        db.commit()
+        background_tasks.add_task(_run_active_topics_rebuild_job)
     return ActiveTopicsOut(
         built_at=built_at,
         window_hours=window_hours,
