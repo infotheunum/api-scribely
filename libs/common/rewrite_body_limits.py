@@ -12,6 +12,12 @@ to invent prose to hit BODY_MIN_CHARS (editorial audit Dec 2026).
 # Hard floor for normal sources: shorter bodies are regenerated.
 BODY_MIN_CHARS = 1500
 
+# Near-miss slack for the hard floor: 1431 vs 1500 still passes validation
+# after length-editor retries often fail by tens of chars and dead-letter the
+# cluster. Prompt target band stays higher; this only avoids killing drafts
+# that already cleared ~93% of the floor without inventing filler.
+BODY_NEAR_MISS_CHARS = 100
+
 # Aspiration in prompts (models aim here; not a second hard gate).
 # Kept below the old 2500–3000 band so the model is not forced into filler.
 BODY_TARGET_MIN = 1800
