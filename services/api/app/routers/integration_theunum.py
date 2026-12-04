@@ -1125,21 +1125,18 @@ def integration_list_theme_rewrite(
 
     from common.dispatch_mode import get_dispatch_mode
     from common.generation_hours import effective_daily_limit
+    from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
     from common.theme_chrome_fp import (
-        dismiss_chrome_sponsor_false_positive_jobs,
         is_dismissed_theme_job_error,
-        requeue_recoverable_theme_failures,
+        sweep_theme_queue_noise,
     )
     from db.enums import ThemeRewriteJobStatus
     from db.models import Draft, ThemeRewriteJob
     from sqlalchemy import and_, func, or_
 
-    # Drop chrome FPs; re-queue thin/gRPC failures that should pass after deploy.
-    if dismiss_chrome_sponsor_false_positive_jobs(db):
-        db.commit()
-    from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
-
-    if requeue_recoverable_theme_failures(db, min_source_chars=THEME_MIN_SOURCE_CHARS):
+    # Chrome FP → Trends; sponsored/thin → hide; integrity/gRPC/thin≥min → requeue.
+    swept = sweep_theme_queue_noise(db, min_source_chars=THEME_MIN_SOURCE_CHARS)
+    if any(swept.values()):
         db.commit()
 
     # Live jobs always; today's FAILED for retry — not done/cancelled/expired clutter.

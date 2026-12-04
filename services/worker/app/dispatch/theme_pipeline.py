@@ -318,19 +318,39 @@ def _materialize_cluster_for_job(
         language = (original.language if original else ref.get("language")) or "en"
         was_full = bool(original.is_full_text) if original else len(body) > 500
         body, is_full = _resolve_theme_article_body(url=url, body=body, is_full_text=was_full)
-        item = RawItem(
-            source_id=manual.id,
-            external_id=f"theme-{job.id}-{raw_id or uuid.uuid4()}",
-            url=url,
-            title=title,
-            body=body,
-            is_full_text=is_full,
-            language=language,
-            is_manual_inject=True,
-            trace_id=trace_id,
-            cluster_id=cluster.id,
+        # Stable id per job+source so Retry / requeue of the same job does not
+        # hit uq_raw_item_source_external_id (UniqueViolation → unexpected_error).
+        external_id = f"theme-{job.id}-{raw_id or uuid.uuid4()}"
+        existing = db.scalar(
+            select(RawItem).where(
+                RawItem.source_id == manual.id,
+                RawItem.external_id == external_id,
+            )
         )
-        db.add(item)
+        if existing is not None:
+            existing.url = url
+            existing.title = title
+            existing.body = body
+            existing.is_full_text = is_full
+            existing.language = language
+            existing.trace_id = trace_id
+            existing.cluster_id = cluster.id
+            existing.is_manual_inject = True
+        else:
+            db.add(
+                RawItem(
+                    source_id=manual.id,
+                    external_id=external_id,
+                    url=url,
+                    title=title,
+                    body=body,
+                    is_full_text=is_full,
+                    language=language,
+                    is_manual_inject=True,
+                    trace_id=trace_id,
+                    cluster_id=cluster.id,
+                )
+            )
     db.flush()
     db.refresh(cluster)
     # Reload with relationships for _build_source_refs pattern.
@@ -373,14 +393,10 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
     if not is_manual_dispatch(db):
         return {"dispatched": 0, "failed": 0, "skipped": "mode_auto"}
 
-    from common.theme_chrome_fp import (
-        dismiss_chrome_sponsor_false_positive_jobs,
-        requeue_recoverable_theme_failures,
-    )
+    from common.theme_chrome_fp import sweep_theme_queue_noise
 
-    if dismiss_chrome_sponsor_false_positive_jobs(db):
-        db.commit()
-    if requeue_recoverable_theme_failures(db, min_source_chars=THEME_MIN_SOURCE_CHARS):
+    swept = sweep_theme_queue_noise(db, min_source_chars=THEME_MIN_SOURCE_CHARS)
+    if any(swept.values()):
         db.commit()
 
     cleared, stale_notify = expire_stale_theme_jobs(db)
