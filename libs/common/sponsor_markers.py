@@ -20,7 +20,9 @@ import re
 _TEXT_SPONSOR_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
-        r"\bsponsored\b",
+        # Prefer multi-word badges; avoid bare mid-body «Sponsored» sidebar leaks.
+        r"\bsponsored\s+(?:content|post|article|story)\b",
+        r"(?m)^\s*sponsored\b",
         r"\badvertorial\b",
         r"\bpartner(?:'s)?\s+content\b",
         r"\bpaid\s+content\b",
@@ -108,8 +110,11 @@ def find_sponsor_marker_in_html(html: str | None) -> str | None:
         if match:
             # Prefer the human-readable token inside the match.
             snippet = match.group(0)
-            text_hit = find_sponsor_marker(re.sub(r"<[^>]+>", " ", snippet))
-            return (text_hit or snippet.strip())[:80]
+            # Badge patterns often match «>Sponsored<» — strip brackets, not only tags.
+            plain = re.sub(r"[<>]", " ", snippet)
+            plain = re.sub(r"\s+", " ", plain).strip()
+            text_hit = find_sponsor_marker(plain)
+            return (text_hit or plain or snippet.strip())[:80]
     return None
 
 
