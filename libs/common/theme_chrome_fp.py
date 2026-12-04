@@ -1,4 +1,4 @@
-"""Dismiss theme jobs that failed on site-chrome «Sponsored/Partner» false positives."""
+"""Dismiss theme jobs that failed on site-chrome / wording false positives."""
 
 from __future__ import annotations
 
@@ -15,14 +15,16 @@ logger = logging.getLogger(__name__)
 
 DISMISS_REASON = "dismissed: chrome_sponsor_false_positive"
 
-# LLM / probe wording from AJ nav + TC mega-menu FPs (Dec 2026).
+# LLM / probe wording from nav chrome and over-broad text markers (Dec 2026).
 _CHROME_FP_ERROR = re.compile(
     r"(?is)(?:"
-    r"page is labeled:\s*[«\"]?Partner Content|"
+    r"page is labeled:\s*[«\"']?Partner Content|"
     r"TechCrunch page is labeled|"
-    r"Al Jazeera помечено|"
-    r"помечено как\s*[«\"]Sponsored|"
-    r"sponsored/partner source marker\s*[«\"](?:Sponsored|Partner Content)"
+    r"Al Jazeera\s+(?:помечено|source is marked)|"
+    r"помечено как\s*[«\"']Sponsored|"
+    r"marked as\s*[«\"']Sponsored|"
+    r"is marked\s*[«\"']Sponsored|"
+    r"sponsored/partner source marker\s*[«\"'](?:Sponsored|Partner Content|in partnership with)"
     r")"
 )
 
@@ -31,6 +33,10 @@ def is_chrome_sponsor_false_positive_error(error: str | None) -> bool:
     if not error:
         return False
     return _CHROME_FP_ERROR.search(error) is not None
+
+
+def is_dismissed_theme_job_error(error: str | None) -> bool:
+    return (error or "").startswith("dismissed:")
 
 
 def dismiss_chrome_sponsor_false_positive_jobs(
@@ -56,7 +62,6 @@ def dismiss_chrome_sponsor_false_positive_jobs(
         dismissed.append(job)
         topic = db.get(ActiveTopicSnapshot, job.active_topic_id) if job.active_topic_id else None
         if topic is not None and topic.status == ActiveTopicSnapshotStatus.PICKED:
-            # Inline restore — skip if another live job owns the topic.
             live = db.scalar(
                 select(ThemeRewriteJob.id)
                 .where(

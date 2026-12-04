@@ -10,6 +10,11 @@ from common.sponsor_markers import (
 def test_text_marker_and_compliance_prefix():
     assert find_sponsor_marker("This is Sponsored coverage of a launch") == "Sponsored"
     assert find_sponsor_marker("обычный текст без меток") is None
+    # Editorial "in partnership with" is not a page sponsorship badge.
+    assert (
+        find_sponsor_marker("Nvidia worked in partnership with labs on the Senate briefing.")
+        is None
+    )
     prefixed = with_sponsor_compliance_prefix("Body here.", "Sponsored")
     assert find_sponsor_marker(prefixed)
     assert "[COMPLIANCE: sponsored_or_partner" in prefixed

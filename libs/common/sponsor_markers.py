@@ -26,7 +26,7 @@ _TEXT_SPONSOR_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bpaid\s+content\b",
         r"\bpaid\s+post\b",
         r"\bpresented\s+by\b",
-        r"\bin\s+partnership\s+with\b",
+        # Do NOT match bare «in partnership with» — normal news copy (Nvidia/Senate…).
         r"\bbrought\s+to\s+you\s+by\b",
         r"\bbrand\s+voice\b",
         r"\bpromoted\s+content\b",
