@@ -143,11 +143,49 @@ def test_translate_title_posts_openai(monkeypatch):
         "Nvidia CEO tells Senate chips are smuggled to China",
         api_key="sk-test",
         model="gpt-4.1-mini",
+        source_lang="en",
     )
     assert "Китай" in out
     assert captured["url"].endswith("/chat/completions")
     assert captured["auth"] == "Bearer sk-test"
     assert captured["json"]["model"] == "gpt-4.1-mini"
+    user = captured["json"]["messages"][1]["content"]
+    assert "Source language: en" in user
+
+
+def test_translate_title_includes_german_source_lang(monkeypatch):
+    class _Resp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "DAX снижается на открытии — "
+                                "в фокусе данные по занятости в США"
+                            )
+                        }
+                    }
+                ]
+            }
+
+    captured: dict = {}
+
+    def fake_post(url, *, headers, json, timeout):  # noqa: A002
+        captured["json"] = json
+        return _Resp()
+
+    monkeypatch.setattr("common.topic_title_ru.httpx.post", fake_post)
+    out = translate_title_to_ru(
+        "Dax aktuell: Dax verliert zu Handelsbeginn – US-Jobdaten im Fokus",
+        api_key="sk-test",
+        source_lang="de",
+    )
+    assert is_predominantly_russian(out)
+    assert "Source language: de" in captured["json"]["messages"][1]["content"]
 
 
 def test_translate_title_falls_back_to_qwen(monkeypatch):

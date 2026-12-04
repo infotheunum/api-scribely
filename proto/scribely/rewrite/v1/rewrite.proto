@@ -358,6 +358,7 @@ message GetPromptVersionResponse {
 message TranslateTitleRequest {
   string title = 1;
   string target_lang = 2; // default "ru"
+  string source_lang = 3; // from Source/RawItem.language (en|de|ru|…)
 }
 
 message TranslateTitleResponse {

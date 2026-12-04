@@ -338,6 +338,7 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
         if not raw:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "empty title")
         settings = RewriteSettings()
+        source_lang = (getattr(request, "source_lang", None) or "").strip() or None
         try:
             ru = translate_title_to_ru(
                 raw,
@@ -346,6 +347,7 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                 qwen_base_url=settings.qwen_base_url or None,
                 qwen_model=settings.qwen_model or None,
                 model=settings.openai_model or None,
+                source_lang=source_lang,
             )
         except Exception as exc:
             context.abort(

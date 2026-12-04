@@ -243,7 +243,25 @@ def _title_needs_ru(title: str) -> bool:
     return bool(re.search(r"[A-Za-zÄÖÜäöüß]", raw))
 
 
-def _best_title(items: list[RawItem]) -> str:
+def _snapshot_source_lang(row: ActiveTopicSnapshot) -> str | None:
+    """Best-effort language from member_refs (copied from RawItem at build)."""
+    refs = row.member_refs or []
+    ranked: list[tuple[int, str]] = []
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        lang = ref.get("language")
+        if not isinstance(lang, str) or not lang.strip():
+            continue
+        ranked.append((_lang_title_rank(lang), lang.strip()))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda row: row[0], reverse=True)
+    return ranked[0][1]
+
+
+def _best_title_item(items: list[RawItem]) -> RawItem | None:
+    """Pick the best card-title source: RU text/lang first, then EN, then other."""
     from common.topic_title_ru import is_predominantly_russian
 
     ranked = sorted(
@@ -259,10 +277,16 @@ def _best_title(items: list[RawItem]) -> str:
         reverse=True,
     )
     for item in ranked:
-        title = (item.title or "").strip()
-        if title:
-            return title
-    return "Untitled topic"
+        if (item.title or "").strip():
+            return item
+    return None
+
+
+def _best_title(items: list[RawItem]) -> str:
+    item = _best_title_item(items)
+    if item is None:
+        return "Untitled topic"
+    return (item.title or "").strip() or "Untitled topic"
 
 
 def _normalize_url(url: str | None) -> str | None:
@@ -789,7 +813,13 @@ def _finish_active_topic_snapshots(
             )
             if item.title and item.title not in headlines:
                 headlines.append(item.title)
-        best = _best_title(group.items)
+        best_item = _best_title_item(group.items)
+        best = (
+            (best_item.title or "").strip()
+            if best_item is not None
+            else "Untitled topic"
+        ) or "Untitled topic"
+        source_lang = (best_item.language if best_item is not None else None) or None
         group_keys = member_claim_keys(member_refs, title=best)
         reuse = None
         for old_keys, old_ru in prior_ru:
@@ -798,7 +828,10 @@ def _finish_active_topic_snapshots(
                 break
         before = best
         title_ru = ensure_ru_topic_title(
-            best, reuse_ru=reuse, rewrite_stub=rewrite_title_stub
+            best,
+            reuse_ru=reuse,
+            rewrite_stub=rewrite_title_stub,
+            source_lang=source_lang,
         )
         if reuse and title_ru == reuse:
             reused += 1
@@ -839,7 +872,9 @@ def _finish_active_topic_snapshots(
         # Pure Latin DE/EN only — do not re-wrap titles that already have Cyrillic.
         if _title_needs_ru(clone.title or ""):
             fixed = ensure_ru_topic_title(
-                clone.title or "", rewrite_stub=rewrite_title_stub
+                clone.title or "",
+                rewrite_stub=rewrite_title_stub,
+                source_lang=_snapshot_source_lang(old),
             )
             if fixed != clone.title:
                 clone.title = fixed
@@ -855,7 +890,9 @@ def _finish_active_topic_snapshots(
             if not _title_needs_ru(row.title or ""):
                 continue
             fixed = ensure_ru_topic_title(
-                row.title or "", rewrite_stub=rewrite_title_stub
+                row.title or "",
+                rewrite_stub=rewrite_title_stub,
+                source_lang=_snapshot_source_lang(row),
             )
             if fixed != row.title:
                 row.title = fixed
@@ -962,7 +999,9 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
             # Backfill RU for pure Latin cards — via rewrite when local keys absent.
             if _title_needs_ru(row.title or ""):
                 fixed = ensure_ru_topic_title(
-                    row.title or "", rewrite_stub=rewrite_title_stub
+                    row.title or "",
+                    rewrite_stub=rewrite_title_stub,
+                    source_lang=_snapshot_source_lang(row),
                 )
                 if fixed != (row.title or "") and is_predominantly_russian(fixed):
                     row.title = fixed
