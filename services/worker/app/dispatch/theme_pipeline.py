@@ -12,7 +12,7 @@ from common.fulltext import fetch_full_text
 from common.generation_hours import effective_daily_limit, record_manual_burst_draft
 from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.llm_token_totals import record_token_usage
-from common.rewrite_body_limits import SPARSE_SOURCE_CHARS
+from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
 from common.theunum_draft_webhook import notify_draft_ready
 from common.theunum_theme_webhook import notify_theme_rewrite
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
@@ -52,9 +52,6 @@ DEFAULT_THEME_TTL_HOURS = 24
 THEME_IN_FLIGHT_TTL_MINUTES_KEY = "dispatch.theme_in_flight_ttl_minutes"
 DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES = 15
 THEME_BATCH_SIZE = 1
-# Theme cards need enough corpus after fulltext; keep below sparse auto band so
-# 3–4 short wires can still clear (~600–900 chars) instead of dead-ending the Queue.
-THEME_MIN_SOURCE_CHARS = max(500, SPARSE_SOURCE_CHARS // 2)
 # Bound EnrichCluster / RewriteCluster so a hung rewrite service cannot pin the tick.
 THEME_GRPC_TIMEOUT_SEC = 600.0
 # Jobs started before this process cannot still be running here (redeploy / crash).
@@ -376,9 +373,14 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
     if not is_manual_dispatch(db):
         return {"dispatched": 0, "failed": 0, "skipped": "mode_auto"}
 
-    from common.theme_chrome_fp import dismiss_chrome_sponsor_false_positive_jobs
+    from common.theme_chrome_fp import (
+        dismiss_chrome_sponsor_false_positive_jobs,
+        requeue_recoverable_theme_failures,
+    )
 
     if dismiss_chrome_sponsor_false_positive_jobs(db):
+        db.commit()
+    if requeue_recoverable_theme_failures(db, min_source_chars=THEME_MIN_SOURCE_CHARS):
         db.commit()
 
     cleared, stale_notify = expire_stale_theme_jobs(db)
@@ -532,12 +534,12 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     notify_theme_rewrite(job)
                     failed += 1
                 logger.warning("theme rewrite rejected job=%s err=%s", job.id if job else None, exc)
-            except Exception:
+            except Exception as exc:
                 db.rollback()
                 job = db.get(ThemeRewriteJob, job.id)
                 if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
-                    job.error = "unexpected_error"
+                    job.error = f"unexpected_error:{type(exc).__name__}:{exc}"[:500]
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
