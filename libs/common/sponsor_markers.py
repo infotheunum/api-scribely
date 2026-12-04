@@ -6,6 +6,9 @@ the RSS excerpt. Scan raw HTML + body/title before rewrite and quarantine.
 HTML must not treat ``rel="sponsored"`` on ad iframes as article sponsorship —
 Help Net Security (and peers) put that on every page banner. Prefer visible
 badge text and article-level class/meta markers.
+
+Also ignore site chrome: Al Jazeera (and peers) put a nav link
+«Sponsored Content» → ``/sponsored/`` on every article page.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ _HTML_SPONSOR_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r">\s*Sponsored(?:\s+Content)?\s*<",
         r">\s*Advertorial\s*<",
         r">\s*Partner(?:'s)?\s+Content\s*<",
-        r">\s*Paid\s+(?:Content|Post)\s*<",
+        r">\s*Paid\s+(?:Content|Post|Partner\s+Content)\s*<",
         r">\s*Presented\s+by\b[^<]{0,80}<",
         r">\s*Brand\s+Voice\s*<",
         r">\s*Promoted\s+Content\s*<",
@@ -59,6 +62,15 @@ _HTML_SPONSOR_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
+# Drop script/style — page-type enums often list "Sponsored Post".
+_SCRIPT_STYLE = re.compile(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>")
+# Global chrome that must not count as «this article is sponsored».
+_NAV_FOOTER = re.compile(r"(?is)<(?:nav|footer)\b[^>]*>.*?</(?:nav|footer)>")
+# Hub index links («Sponsored Content» → /sponsored/) appear in menus/divs.
+_SPONSORED_HUB_LINK = re.compile(r'(?is)<a\b[^>]*\bhref=["\'][^"\']*/sponsored/?["\'][^>]*>.*?</a>')
+# Al Jazeera (and peers) duplicate menu items outside <nav>.
+_MENU_ITEM = re.compile(r"(?is)<li\b[^>]*(?:menu__item|sub-menu-item)[^>]*>.*?</li>")
+
 COMPLIANCE_SPONSOR_PREFIX = "[COMPLIANCE: sponsored_or_partner"
 
 
@@ -73,12 +85,22 @@ def find_sponsor_marker(text: str | None) -> str | None:
     return None
 
 
+def _html_for_sponsor_scan(html: str) -> str:
+    """Remove chrome/hub links so site-wide «Sponsored Content» nav is ignored."""
+    cleaned = _SCRIPT_STYLE.sub(" ", html)
+    cleaned = _NAV_FOOTER.sub(" ", cleaned)
+    cleaned = _MENU_ITEM.sub(" ", cleaned)
+    cleaned = _SPONSORED_HUB_LINK.sub(" ", cleaned)
+    return cleaned
+
+
 def find_sponsor_marker_in_html(html: str | None) -> str | None:
     """Return a visible/article-level sponsor badge from raw HTML, if any."""
     if not html:
         return None
+    cleaned = _html_for_sponsor_scan(html)
     for pattern in _HTML_SPONSOR_PATTERNS:
-        match = pattern.search(html)
+        match = pattern.search(cleaned)
         if match:
             # Prefer the human-readable token inside the match.
             snippet = match.group(0)

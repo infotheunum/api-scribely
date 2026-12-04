@@ -28,3 +28,38 @@ def test_html_badge_not_ad_rel_sponsored():
         "<article><p>Product pitch.</p></article>"
     )
     assert find_sponsor_marker_in_html(badge) == "Sponsored"
+
+
+def test_html_ignores_al_jazeera_nav_sponsored_hub():
+    # Every AJ article carries a site-wide menu link to /sponsored/ —
+    # that must not quarantine climate/politics news as advertorial.
+    chrome = (
+        '<nav><ul><li class="menu__item menu__item--aje" '
+        'data-testid="sub-menu-item">'
+        '<a href="/sponsored/"><span>Sponsored Content</span></a></li>'
+        '<li class="menu__item"><a href="/sponsored">'
+        "<span>Paid Partner Content</span></a></li></ul></nav>"
+        "<article><h1>Canada’s bill clears House of Commons</h1>"
+        "<p>Prime Minister and Bill C-39 vote in the Senate.</p></article>"
+    )
+    assert find_sponsor_marker_in_html(chrome) is None
+
+
+def test_html_still_flags_in_article_sponsored_badge():
+    page = (
+        '<nav><a href="/sponsored/"><span>Sponsored Content</span></a></nav>'
+        "<article>"
+        '<span class="sponsor-label">Sponsored</span>'
+        "<p>Brand pitch body.</p>"
+        "</article>"
+    )
+    assert find_sponsor_marker_in_html(page) == "Sponsored"
+
+
+def test_html_ignores_sponsored_post_in_script_enums():
+    html = (
+        "<script>const e=["
+        '"Landing Page","Sponsored Post","404 Page"];</script>'
+        "<article><p>Ordinary news body without a badge.</p></article>"
+    )
+    assert find_sponsor_marker_in_html(html) is None
