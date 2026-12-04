@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
+from collections import OrderedDict
 
 import httpx
 
@@ -17,12 +19,18 @@ _LETTER = re.compile(r"[A-Za-zА-Яа-яЁё]")
 
 DEFAULT_TITLE_TRANSLATE_MODEL = "gpt-4.1-mini"
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+_CACHE_MAX = 500
 
 _SYSTEM = (
     "You translate news headlines into Russian for a newsroom UI. "
     "Keep company names, tickers, and proper nouns. "
     "Return ONLY the Russian headline, no quotes or commentary."
 )
+
+# Process-local LRU: same EN headline across hourly rebuilds → no second bill.
+_title_cache: OrderedDict[str, str] = OrderedDict()
+_title_cache_lock = threading.Lock()
+_title_cache_stats = {"hit": 0, "miss": 0, "skip_ru": 0}
 
 
 def cyrillic_letter_ratio(text: str) -> float:
@@ -41,6 +49,51 @@ def is_predominantly_russian(text: str, *, min_ratio: float = 0.45) -> bool:
     if not _CYR.search(raw):
         return False
     return cyrillic_letter_ratio(raw) >= min_ratio
+
+
+def _norm_title_key(title: str) -> str:
+    return " ".join((title or "").casefold().split())
+
+
+def cache_get(title: str) -> str | None:
+    key = _norm_title_key(title)
+    if not key:
+        return None
+    with _title_cache_lock:
+        ru = _title_cache.get(key)
+        if ru is None:
+            return None
+        _title_cache.move_to_end(key)
+        _title_cache_stats["hit"] += 1
+        return ru
+
+
+def cache_put(source_title: str, ru_title: str) -> None:
+    key = _norm_title_key(source_title)
+    ru = (ru_title or "").strip()
+    if not key or not ru:
+        return
+    with _title_cache_lock:
+        _title_cache[key] = ru
+        _title_cache.move_to_end(key)
+        while len(_title_cache) > _CACHE_MAX:
+            _title_cache.popitem(last=False)
+
+
+def cache_stats() -> dict[str, int]:
+    with _title_cache_lock:
+        return {
+            **_title_cache_stats,
+            "size": len(_title_cache),
+        }
+
+
+def clear_title_cache() -> None:
+    with _title_cache_lock:
+        _title_cache.clear()
+        _title_cache_stats["hit"] = 0
+        _title_cache_stats["miss"] = 0
+        _title_cache_stats["skip_ru"] = 0
 
 
 def translate_title_to_ru(
@@ -62,13 +115,12 @@ def translate_title_to_ru(
             {"role": "system", "content": _SYSTEM},
             {"role": "user", "content": title.strip()},
         ],
-        "max_completion_tokens": 120,
         "temperature": 0.2,
     }
-    # gpt-4.1-mini uses max_tokens on some accounts; try max_completion_tokens first
-    # but 4.1 family often wants max_tokens — send both-compatible via max_tokens for mini.
-    if "gpt-5" not in mid and not mid.startswith("o"):
-        payload.pop("max_completion_tokens", None)
+    # gpt-4.1-mini / classic chat models use max_tokens; gpt-5 / o-series do not.
+    if "gpt-5" in mid or mid.startswith("o"):
+        payload["max_completion_tokens"] = 120
+    else:
         payload["max_tokens"] = 120
 
     response = httpx.post(
@@ -90,18 +142,33 @@ def ensure_ru_topic_title(
     title: str,
     *,
     translate: bool = True,
+    reuse_ru: str | None = None,
 ) -> str:
-    """Return a Russian card title; keep original if already RU or translate fails."""
+    """Return a Russian card title; keep original if already RU or translate fails.
+
+    reuse_ru: prior RU title for the same story (from last snapshot) — no LLM.
+    """
     raw = (title or "").strip()
     if not raw:
         return raw
     if is_predominantly_russian(raw):
+        with _title_cache_lock:
+            _title_cache_stats["skip_ru"] += 1
         return raw
+    if reuse_ru and is_predominantly_russian(reuse_ru):
+        cache_put(raw, reuse_ru.strip())
+        return reuse_ru.strip()
+    cached = cache_get(raw)
+    if cached:
+        return cached
     if not translate:
         return raw
+    with _title_cache_lock:
+        _title_cache_stats["miss"] += 1
     try:
         ru = translate_title_to_ru(raw)
         if is_predominantly_russian(ru) or _CYR.search(ru):
+            cache_put(raw, ru)
             logger.info("active_topic title translated ok chars=%s", len(ru))
             return ru
         logger.warning("active_topic title translate not russian enough; keep original")

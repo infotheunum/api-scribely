@@ -482,8 +482,26 @@ def build_active_topic_snapshots(
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
-    from common.topic_title_ru import ensure_ru_topic_title
+    from common.topic_title_ru import (
+        cache_stats,
+        ensure_ru_topic_title,
+        is_predominantly_russian,
+    )
 
+    # Reuse RU titles from recent snapshots (same story) — avoid re-billing LLM hourly.
+    prior_ru: list[tuple[set[str], str]] = []
+    prior_since = moment - timedelta(hours=pick_retention)
+    for old in db.scalars(
+        select(ActiveTopicSnapshot).where(ActiveTopicSnapshot.created_at >= prior_since)
+    ):
+        if not is_predominantly_russian(old.title or ""):
+            continue
+        keys = member_claim_keys(old.member_refs, title=old.title)
+        if keys:
+            prior_ru.append((keys, old.title.strip()))
+
+    translated = 0
+    reused = 0
     for rank, group in scored[:40]:
         # Dedupe member refs by raw_item id while keeping order.
         seen: set[str] = set()
@@ -513,12 +531,25 @@ def build_active_topic_snapshots(
             )
             if item.title and item.title not in headlines:
                 headlines.append(item.title)
+        best = _best_title(group.items)
+        group_keys = member_claim_keys(member_refs, title=best)
+        reuse = None
+        for old_keys, old_ru in prior_ru:
+            if stories_overlap(group_keys, old_keys):
+                reuse = old_ru
+                break
+        before = best
+        title_ru = ensure_ru_topic_title(best, reuse_ru=reuse)
+        if reuse and title_ru == reuse:
+            reused += 1
+        elif title_ru != before and is_predominantly_russian(title_ru):
+            translated += 1
         row = ActiveTopicSnapshot(
             id=uuid.uuid4(),
             built_at=moment,
             window_hours=window_hours,
             # Card title for editors is RU; source headlines stay as-is.
-            title=ensure_ru_topic_title(_best_title(group.items)),
+            title=title_ru,
             score=float(rank),
             material_count=len(member_refs),
             source_count=len(group.source_ids),
@@ -530,12 +561,17 @@ def build_active_topic_snapshots(
         created.append(row)
 
     db.flush()
+    stats = cache_stats()
     logger.info(
-        "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s",
+        "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s "
+        "title_reused=%s title_translated=%s title_cache=%s",
         len(created),
         window_hours,
         len(clusters),
         skipped_picked,
+        reused,
+        translated,
+        stats,
     )
     return created
 
