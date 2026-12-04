@@ -241,7 +241,8 @@ def enqueue_theme_rewrite_retry(
     """Re-queue after failed/cancelled/expired — topic stays PICKED (no claim)."""
     from common.active_topics import (
         RETRYABLE_JOB_STATUSES,
-        topic_has_live_theme_job,
+        clear_stale_in_flight_theme_jobs,
+        get_live_theme_job,
     )
 
     topic = db.get(ActiveTopicSnapshot, active_topic_id)
@@ -251,7 +252,13 @@ def enqueue_theme_rewrite_retry(
         raise ValueError("active_topic_empty")
     if topic.status != ActiveTopicSnapshotStatus.PICKED:
         raise ValueError("active_topic_not_picked")
-    if topic_has_live_theme_job(db, topic.id):
+
+    clear_stale_in_flight_theme_jobs(db, topic.id)
+    live = get_live_theme_job(db, topic.id)
+    if live is not None:
+        # Idempotent Retry: already queued after a previous click.
+        if live.status == ThemeRewriteJobStatus.QUEUED:
+            return live
         raise ValueError("active_topic_already_queued")
 
     latest = db.scalar(

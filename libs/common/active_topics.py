@@ -368,15 +368,66 @@ def topic_has_open_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
 
 def topic_has_live_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
     """True when a job is still queued or running (not terminal)."""
-    row = db.scalar(
-        select(ThemeRewriteJob.id)
+    return get_live_theme_job(db, topic_id) is not None
+
+
+def get_live_theme_job(db: Session, topic_id: uuid.UUID) -> ThemeRewriteJob | None:
+    """Newest QUEUED / IN_FLIGHT job for the topic, if any."""
+    return db.scalar(
+        select(ThemeRewriteJob)
         .where(
             ThemeRewriteJob.active_topic_id == topic_id,
             ThemeRewriteJob.status.in_(_LIVE_JOB_STATUSES),
         )
+        .order_by(ThemeRewriteJob.queued_at.desc())
         .limit(1)
     )
-    return row is not None
+
+
+THEME_IN_FLIGHT_TTL_MINUTES_KEY = "dispatch.theme_in_flight_ttl_minutes"
+DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES = 15
+
+
+def clear_stale_in_flight_theme_jobs(
+    db: Session, topic_id: uuid.UUID, *, now: datetime | None = None
+) -> list[ThemeRewriteJob]:
+    """Mark stuck IN_FLIGHT as FAILED so Retry is not blocked after rewrite outages."""
+    moment = now or datetime.now(UTC)
+    ttl = max(
+        1,
+        int(
+            get_setting(
+                db,
+                THEME_IN_FLIGHT_TTL_MINUTES_KEY,
+                DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES,
+            )
+        ),
+    )
+    cutoff = moment - timedelta(minutes=ttl)
+    cleared: list[ThemeRewriteJob] = []
+    for job in db.scalars(
+        select(ThemeRewriteJob).where(
+            ThemeRewriteJob.active_topic_id == topic_id,
+            ThemeRewriteJob.status == ThemeRewriteJobStatus.IN_FLIGHT,
+        )
+    ):
+        started = job.started_at or job.queued_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        if started >= cutoff:
+            continue
+        job.status = ThemeRewriteJobStatus.FAILED
+        job.error = "stale_in_flight_cleared_for_retry"
+        job.finished_at = moment
+        cleared.append(job)
+    if cleared:
+        db.flush()
+        logger.info(
+            "theme stale_in_flight cleared topic=%s n=%s",
+            topic_id,
+            len(cleared),
+        )
+    return cleared
 
 
 def restore_active_topic_to_list(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSnapshot:
