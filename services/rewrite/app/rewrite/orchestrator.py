@@ -130,15 +130,27 @@ def source_looks_incomplete(sources_text: str) -> bool:
 
 
 def _body_length_profile(
-    sources_text: str, *, incomplete: bool | None = None
+    sources_text: str,
+    *,
+    incomplete: bool | None = None,
+    source_body_chars: int | None = None,
 ) -> BodyLengthProfile:
     """Aim the editorial band from source volume.
 
     Truncated/sparse sources use a reduced hard-min and target so the model is
     not forced to invent water to clear 1500–2500 (Dec 2026 audit). Richer
     sources keep the standard aspiration band.
+
+    Prefer ``source_body_chars`` (sum of excerpts only) when provided — theme
+    cards wrap titles/URLs into sources_text and falsely cleared the 1000-char
+    sparse gate, demanding body_ru≥1500 from short DE/EN wires.
     """
-    source_chars = len(sources_text.strip())
+    wrapped_chars = len(sources_text.strip())
+    source_chars = (
+        max(0, int(source_body_chars))
+        if source_body_chars is not None
+        else wrapped_chars
+    )
     sparse = is_sparse_source(source_chars) or bool(incomplete)
     if sparse:
         # Keep real mass for the floor (incomplete long text → up to 500);
@@ -301,13 +313,20 @@ def rewrite_cluster(
     force_provider: str | None = None,
     force_model: str | None = None,
     reasoning_effort: str | None = None,
+    source_body_chars: int | None = None,
 ) -> tuple[RewriteResultSchema, str, str, TokenUsage, dict]:
     """Returns (result, key_alias_used, model_used, token_usage). Raises RuntimeError
     after MAX_ATTEMPTS failed regenerate attempts (ТЗ §4.20 dead-letter)."""
     locales = get_output_locales(db)
     quality_required_facts = _quality_required_facts(facts_text)
     incomplete_source = source_looks_incomplete(sources_text)
-    profile = _body_length_profile(sources_text, incomplete=incomplete_source)
+    if source_body_chars is not None and is_sparse_source(source_body_chars):
+        incomplete_source = True
+    profile = _body_length_profile(
+        sources_text,
+        incomplete=incomplete_source,
+        source_body_chars=source_body_chars,
+    )
     effective_flags = flags_text
     if incomplete_source:
         effective_flags = (

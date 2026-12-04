@@ -114,6 +114,22 @@ def test_body_length_profile_incomplete_flag_forces_sparse_even_on_long_text():
     )
 
 
+def test_body_length_profile_uses_excerpt_mass_not_wrapped_metadata():
+    """Theme sources_text includes titles/URLs — floor must follow body mass."""
+    wrapped = (
+        "[Bitcoin sinkt] (Handelsblatt, de, tier 1, https://example.com/a)\n"
+        + ("body" * 150)
+        + "\n\n[Nikkei fällt] (Nikkei, ja, tier 1, https://example.com/b)\n"
+        + ("body" * 150)
+    )
+    assert len(wrapped) > 1000
+    excerpt_only = 800
+    profile = _body_length_profile(wrapped, source_body_chars=excerpt_only)
+    assert profile.source_chars == excerpt_only
+    assert profile.hard_min < BODY_MIN_CHARS
+    assert profile.hard_min == SPARSE_BODY_MIN_CHARS
+
+
 @pytest.mark.parametrize(
     "text",
     [
