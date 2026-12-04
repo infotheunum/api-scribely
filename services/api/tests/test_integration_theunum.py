@@ -641,6 +641,55 @@ def test_integration_return_active_topic_after_failure(client, clean_db):
     assert clean_db.get(ActiveTopicSnapshot, topic.id).status == ActiveTopicSnapshotStatus.ACTIVE
 
 
+def test_integration_list_dismisses_chrome_sponsor_fp_failed(client, clean_db):
+    from common.dispatch_mode import set_dispatch_mode
+    from common.theme_chrome_fp import DISMISS_REASON
+    from db.enums import (
+        ActiveTopicSnapshotStatus,
+        DispatchMode,
+        ThemeRewriteJobStatus,
+    )
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+
+    set_dispatch_mode(clean_db, DispatchMode.MANUAL)
+    topic = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=1,
+        title="AJ Canada",
+        score=1.0,
+        material_count=3,
+        source_count=2,
+        headlines=["AJ Canada"],
+        member_refs=[{"raw_item_id": str(__import__("uuid").uuid4())}],
+        status=ActiveTopicSnapshotStatus.PICKED,
+    )
+    clean_db.add(topic)
+    clean_db.flush()
+    job = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.FAILED,
+        title="Carney",
+        error="Al Jazeera помечено как «Sponsored», а содержание касается Bill C-39.",
+        queued_at=datetime.now(UTC),
+        finished_at=datetime.now(UTC),
+    )
+    clean_db.add(job)
+    clean_db.commit()
+
+    resp = client.get(
+        "/integrations/theunum/v1/pipeline/theme-rewrite",
+        headers=AUTH_HEADERS,
+    )
+    assert resp.status_code == 200
+    titles = {item["title"] for item in resp.json()["items"]}
+    assert "Carney" not in titles
+    clean_db.refresh(topic)
+    clean_db.refresh(job)
+    assert topic.status == ActiveTopicSnapshotStatus.ACTIVE
+    assert job.status == ThemeRewriteJobStatus.CANCELLED
+    assert job.error == DISMISS_REASON
+
+
 def test_integration_list_theme_rewrite_hides_old_failed(client, clean_db):
     from common.dispatch_mode import set_dispatch_mode
     from db.enums import (

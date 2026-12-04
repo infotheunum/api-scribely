@@ -30,11 +30,14 @@ MERGE_THRESHOLD_KEY = "dispatch.active_topics_merge_threshold"
 # Keep picked topics out of rebuild for this many hours (covers double-gen).
 PICK_RETENTION_HOURS_KEY = "dispatch.active_topics_pick_retention_hours"
 
-DEFAULT_WINDOW_HOURS = 6
+# Align with hourly Trends cron: each rebuild shows themes from the last hour.
+DEFAULT_WINDOW_HOURS = 1
 DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
 DEFAULT_PICK_RETENTION_HOURS = 48
+# Weight of freshness vs volume so hourly rebuild prefers newer stories.
+_RECENCY_RANK_WEIGHT = 10.0
 # Jaccard overlap of cluster/url keys vs a picked topic → skip on rebuild.
 _PICK_OVERLAP_FLOOR = 0.45
 
@@ -146,6 +149,35 @@ def _cluster_embedding(cluster: NewsCluster) -> list[float] | None:
         if item.embedding:
             return list(item.embedding)
     return None
+
+
+def _item_timestamp(item: RawItem) -> datetime | None:
+    ts = item.fetched_at or item.published_at
+    if ts is None:
+        return None
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=UTC)
+    return ts
+
+
+def _group_newest_at(group: _TopicGroup) -> datetime | None:
+    newest: datetime | None = None
+    for item in group.items:
+        ts = _item_timestamp(item)
+        if ts is None:
+            continue
+        if newest is None or ts > newest:
+            newest = ts
+    return newest
+
+
+def _recency_rank_boost(newest: datetime | None, *, moment: datetime, window_hours: int) -> float:
+    """0 when oldest-in-window; full weight when just fetched."""
+    if newest is None or window_hours <= 0:
+        return 0.0
+    age_h = max(0.0, (moment - newest).total_seconds() / 3600.0)
+    freshness = max(0.0, 1.0 - age_h / float(window_hours))
+    return freshness * _RECENCY_RANK_WEIGHT
 
 
 def _best_title(items: list[RawItem]) -> str:
@@ -470,20 +502,49 @@ def build_active_topic_snapshots(
     created: list[ActiveTopicSnapshot] = []
     scored: list[tuple[float, _TopicGroup]] = []
     skipped_picked = 0
+    skipped_stale = 0
     for group in groups:
         material_count = len(group.items)
         source_count = len(group.source_ids)
         if material_count < min_materials or source_count < min_sources:
             continue
+        newest = _group_newest_at(group)
+        # Drop stories whose freshest material is outside the lookback window.
+        if newest is None or newest < since:
+            skipped_stale += 1
+            continue
         if _overlaps_claimed(_group_claim_keys(group), claimed):
             skipped_picked += 1
             continue
-        rank = material_count * 1.0 + source_count * 1.5 + group.priority * 0.1
+        rank = (
+            material_count * 1.0
+            + source_count * 1.5
+            + group.priority * 0.1
+            + _recency_rank_boost(newest, moment=moment, window_hours=window_hours)
+        )
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
-    from common.topic_title_ru import ensure_ru_topic_title
+    from common.topic_title_ru import (
+        cache_stats,
+        ensure_ru_topic_title,
+        is_predominantly_russian,
+    )
 
+    # Reuse RU titles from recent snapshots (same story) — avoid re-billing LLM hourly.
+    prior_ru: list[tuple[set[str], str]] = []
+    prior_since = moment - timedelta(hours=pick_retention)
+    for old in db.scalars(
+        select(ActiveTopicSnapshot).where(ActiveTopicSnapshot.created_at >= prior_since)
+    ):
+        if not is_predominantly_russian(old.title or ""):
+            continue
+        keys = member_claim_keys(old.member_refs, title=old.title)
+        if keys:
+            prior_ru.append((keys, old.title.strip()))
+
+    translated = 0
+    reused = 0
     for rank, group in scored[:40]:
         # Dedupe member refs by raw_item id while keeping order.
         seen: set[str] = set()
@@ -513,12 +574,25 @@ def build_active_topic_snapshots(
             )
             if item.title and item.title not in headlines:
                 headlines.append(item.title)
+        best = _best_title(group.items)
+        group_keys = member_claim_keys(member_refs, title=best)
+        reuse = None
+        for old_keys, old_ru in prior_ru:
+            if stories_overlap(group_keys, old_keys):
+                reuse = old_ru
+                break
+        before = best
+        title_ru = ensure_ru_topic_title(best, reuse_ru=reuse)
+        if reuse and title_ru == reuse:
+            reused += 1
+        elif title_ru != before and is_predominantly_russian(title_ru):
+            translated += 1
         row = ActiveTopicSnapshot(
             id=uuid.uuid4(),
             built_at=moment,
             window_hours=window_hours,
             # Card title for editors is RU; source headlines stay as-is.
-            title=ensure_ru_topic_title(_best_title(group.items)),
+            title=title_ru,
             score=float(rank),
             material_count=len(member_refs),
             source_count=len(group.source_ids),
@@ -530,12 +604,18 @@ def build_active_topic_snapshots(
         created.append(row)
 
     db.flush()
+    stats = cache_stats()
     logger.info(
-        "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s",
+        "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s "
+        "skipped_stale=%s title_reused=%s title_translated=%s title_cache=%s",
         len(created),
         window_hours,
         len(clusters),
         skipped_picked,
+        skipped_stale,
+        reused,
+        translated,
+        stats,
     )
     return created
 

@@ -56,11 +56,15 @@ ENRICH_SYSTEM_PROMPT = """\
 - political_core: главная суть материала — политика (выборы, партии, политик,
   межгосударственный конфликт или политическая борьба), а не рынок/технология.
   Упоминание регулятора или закона само по себе не делает материал политическим.
-- promotional_or_partner: это реклама, партнерский/спонсорский материал либо
-  маркетинговый материал компании. Обычный новостной пресс-релиз помечай только
-  press_release, если в нем нет рекламы или партнерского размещения.
+- promotional_or_partner: true ТОЛЬКО если ЭТОТ материал — реклама / advertorial /
+  paid post / спонсорская статья (badge Sponsored / Partner Content / Presented by
+  относится к самой статье). false, если:
+  • в навигации сайта есть раздел «Partner Content» / «Sponsored» (TechCrunch,
+    Al Jazeera и т.п.) — это chrome, не метка статьи;
+  • в тексте есть «partners», «alongside», «built with» про студии/коллаборации;
+  • обычный новостной пресс-релиз или репортаж о продукте (тогда press_release).
 - exclusion_evidence: заполни только при political_core или promotional_or_partner;
-  укажи краткое основание строго из источника.
+  укажи краткое основание строго из источника (не выдумывай page label).
 Без markdown-разметки, без текста до/после JSON.
 """
 
@@ -102,8 +106,7 @@ def enrich_cluster(
             if marker and not result.promotional_or_partner:
                 result.promotional_or_partner = True
                 result.exclusion_evidence = (
-                    result.exclusion_evidence
-                    or f"sponsored/partner source marker «{marker}»"
+                    result.exclusion_evidence or f"sponsored/partner source marker «{marker}»"
                 )
                 logger.info("enrich forced promotional_or_partner from marker «%s»", marker)
             # Drop hollow conflict flags — models love fact_conflict=true without a note.

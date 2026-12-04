@@ -364,6 +364,11 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
     if not is_manual_dispatch(db):
         return {"dispatched": 0, "failed": 0, "skipped": "mode_auto"}
 
+    from common.theme_chrome_fp import dismiss_chrome_sponsor_false_positive_jobs
+
+    if dismiss_chrome_sponsor_false_positive_jobs(db):
+        db.commit()
+
     cleared, stale_notify = expire_stale_theme_jobs(db)
     if cleared:
         db.commit()

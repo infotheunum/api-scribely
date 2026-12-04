@@ -67,3 +67,20 @@ def test_auto_mode_skips_theme_rewrite(clean_db):
     clean_db.commit()
     stats = run_theme_rewrite_cycle(clean_db)
     assert stats.get("skipped") == "mode_auto"
+
+
+def test_auto_mode_still_runs_hourly_active_topics_rebuild(clean_db):
+    """Trends snapshot is once/hour in auto; only theme LLM stays manual-only."""
+    from worker_app.scheduler import _run_active_topics_tick
+
+    set_dispatch_mode(clean_db, DispatchMode.AUTO)
+    clean_db.commit()
+    with (
+        patch("worker_app.scheduler.new_session", return_value=clean_db),
+        patch(
+            "common.active_topics_rebuild.run_active_topics_rebuild",
+            return_value={"built_rows": 7},
+        ) as rebuild,
+    ):
+        _run_active_topics_tick()
+    rebuild.assert_called_once_with(clean_db)
