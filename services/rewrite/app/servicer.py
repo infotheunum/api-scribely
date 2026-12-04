@@ -330,6 +330,30 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
         finally:
             db.close()
 
+    def TranslateTitle(self, request, context):
+        """One-line card title → RU. Keys live here; worker/api call this RPC."""
+        from common.topic_title_ru import translate_title_to_ru
+
+        raw = (request.title or "").strip()
+        if not raw:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "empty title")
+        settings = RewriteSettings()
+        try:
+            ru = translate_title_to_ru(
+                raw,
+                openai_api_key=settings.openai_api_key or None,
+                qwen_api_key=settings.resolved_qwen_api_key() or None,
+                qwen_base_url=settings.qwen_base_url or None,
+                qwen_model=settings.qwen_model or None,
+                model=settings.openai_model or None,
+            )
+        except Exception as exc:
+            context.abort(
+                grpc.StatusCode.UNAVAILABLE,
+                f"title translate failed: {exc}",
+            )
+        return rewrite_pb2.TranslateTitleResponse(title=ru)
+
     def ResearchKeywords(self, request, context):
         # Wordstat/DataForSEO adapter is post-MVP (ТЗ §4.18) — mock
         # returns no insights so callers degrade to keyword-less SEO

@@ -352,6 +352,19 @@ message GetPromptVersionResponse {
 }
 
 // ---------------------------------------------------------------------
+// TranslateTitle — one-line newsroom card title → RU (any source language)
+// ---------------------------------------------------------------------
+
+message TranslateTitleRequest {
+  string title = 1;
+  string target_lang = 2; // default "ru"
+}
+
+message TranslateTitleResponse {
+  string title = 1;
+}
+
+// ---------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------
 
@@ -368,4 +381,5 @@ service RewriteService {
   rpc GetRewriterStyle(GetRewriterStyleRequest) returns (GetRewriterStyleResponse);
   rpc UpsertRewriterStyle(UpsertRewriterStyleRequest) returns (UpsertRewriterStyleResponse);
   rpc GetPromptVersion(GetPromptVersionRequest) returns (GetPromptVersionResponse);
+  rpc TranslateTitle(TranslateTitleRequest) returns (TranslateTitleResponse);
 }

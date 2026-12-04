@@ -98,8 +98,24 @@ def test_ensure_keeps_original_on_translate_failure(monkeypatch):
         raise RuntimeError("no key")
 
     monkeypatch.setattr("common.topic_title_ru.translate_title_to_ru", fail)
+    monkeypatch.setattr("common.topic_title_ru.translate_title_via_rewrite", fail)
     src = "OpenAI says newer models are getting better at spotting tests"
     assert ensure_ru_topic_title(src) == src
+
+
+def test_ensure_falls_back_to_rewrite_grpc(monkeypatch):
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no local key")),
+    )
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_via_rewrite",
+        lambda title, **_k: "DAX снижается на открытии торгов",
+    )
+    out = ensure_ru_topic_title(
+        "Dax aktuell: Dax verliert zu Handelsbeginn – US-Jobdaten im Fokus"
+    )
+    assert is_predominantly_russian(out)
 
 
 def test_translate_title_posts_openai(monkeypatch):
@@ -132,3 +148,29 @@ def test_translate_title_posts_openai(monkeypatch):
     assert captured["url"].endswith("/chat/completions")
     assert captured["auth"] == "Bearer sk-test"
     assert captured["json"]["model"] == "gpt-4.1-mini"
+
+
+def test_translate_title_falls_back_to_qwen(monkeypatch):
+    class _Resp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": "Биткоин снова ниже $50 000"}}]}
+
+    urls: list[str] = []
+
+    def fake_post(url, *, headers, json, timeout):  # noqa: A002
+        urls.append(url)
+        if "openai.com" in url:
+            raise httpx.HTTPError("openai down")
+        return _Resp()
+
+    import httpx
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("QWEN_API_KEY", "sk-qwen")
+    monkeypatch.setattr("common.topic_title_ru.httpx.post", fake_post)
+    out = translate_title_to_ru("Bitcoin slides again toward $50,000")
+    assert "Биткоин" in out
+    assert any("dashscope" in u or "compatible-mode" in u for u in urls)
