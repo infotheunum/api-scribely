@@ -1296,6 +1296,19 @@ def integration_list_theme_rewrite(
         resolve_theme_job_reason,
         theme_editor_error_message,
     )
+    from common.theunum_theme_webhook import theme_generation_attempt
+
+    topic_ids = {row.active_topic_id for row in rows if row.active_topic_id}
+    attempt_by_topic: dict = {}
+    if topic_ids:
+        from sqlalchemy import func as sa_func
+
+        for topic_id, n in db.execute(
+            select(ThemeRewriteJob.active_topic_id, sa_func.count())
+            .where(ThemeRewriteJob.active_topic_id.in_(topic_ids))
+            .group_by(ThemeRewriteJob.active_topic_id)
+        ):
+            attempt_by_topic[topic_id] = int(n or 1)
 
     return ThemeRewriteListOut(
         items=[
@@ -1330,6 +1343,10 @@ def integration_list_theme_rewrite(
                     "can_skip": row.status == ThemeRewriteJobStatus.FAILED,
                     "has_result_preview": bool(
                         row.status == ThemeRewriteJobStatus.FAILED and row.result_preview
+                    ),
+                    "generation_attempt": attempt_by_topic.get(
+                        row.active_topic_id,
+                        theme_generation_attempt(row, db),
                     ),
                 },
             )
@@ -1380,7 +1397,7 @@ def integration_skip_theme_rewrite(
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     db.commit()
-    notify_theme_rewrite(job)
+    notify_theme_rewrite(job, db=db)
     return ThemeRewriteSkipOut(job_id=str(job.id), status=job.status, error=job.error)
 
 
@@ -1413,5 +1430,5 @@ def integration_cancel_theme_rewrite(
         notified.append(job)
     db.commit()
     for job in notified:
-        notify_theme_rewrite(job)
+        notify_theme_rewrite(job, db=db)
     return {"cancelled": cancelled}
