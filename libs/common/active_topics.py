@@ -684,6 +684,60 @@ def build_active_topic_snapshots(
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
+
+    # One rewrite channel for the whole batch — LLM keys live only there.
+    rewrite_channel = None
+    rewrite_title_stub = None
+    try:
+        from common.grpc_client import build_rewrite_channel, rewrite_stub
+        from common.settings import CommonSettings
+
+        rewrite_channel = build_rewrite_channel(CommonSettings())
+        rewrite_title_stub = rewrite_stub(rewrite_channel)
+    except Exception as exc:
+        logger.warning("active_topics title rewrite stub unavailable: %s", exc)
+
+    try:
+        return _finish_active_topic_snapshots(
+            db,
+            moment=moment,
+            window_hours=window_hours,
+            carry_hours=carry_hours,
+            list_floor=list_floor,
+            clusters=clusters,
+            scored=scored,
+            previous_active=previous_active,
+            claimed=claimed,
+            skipped_picked=skipped_picked,
+            skipped_stale=skipped_stale,
+            skipped_sponsored_items=skipped_sponsored_items,
+            skipped_sponsored_clusters=skipped_sponsored_clusters,
+            rewrite_title_stub=rewrite_title_stub,
+            pick_retention=pick_retention,
+        )
+    finally:
+        if rewrite_channel is not None:
+            rewrite_channel.close()
+
+
+def _finish_active_topic_snapshots(
+    db: Session,
+    *,
+    moment: datetime,
+    window_hours: int,
+    carry_hours: int,
+    list_floor: int,
+    clusters: list,
+    scored: list,
+    previous_active: list[ActiveTopicSnapshot],
+    claimed: list,
+    skipped_picked: int,
+    skipped_stale: int,
+    skipped_sponsored_items: int,
+    skipped_sponsored_clusters: int,
+    rewrite_title_stub,
+    pick_retention: int,
+) -> list[ActiveTopicSnapshot]:
     from common.topic_title_ru import (
         cache_stats,
         ensure_ru_topic_title,
@@ -743,7 +797,9 @@ def build_active_topic_snapshots(
                 reuse = old_ru
                 break
         before = best
-        title_ru = ensure_ru_topic_title(best, reuse_ru=reuse)
+        title_ru = ensure_ru_topic_title(
+            best, reuse_ru=reuse, rewrite_stub=rewrite_title_stub
+        )
         if reuse and title_ru == reuse:
             reused += 1
         elif title_ru != before and is_predominantly_russian(title_ru):
@@ -782,7 +838,9 @@ def build_active_topic_snapshots(
         clone = _clone_active_snapshot(old, moment=moment, window_hours=window_hours)
         # Pure Latin DE/EN only — do not re-wrap titles that already have Cyrillic.
         if _title_needs_ru(clone.title or ""):
-            fixed = ensure_ru_topic_title(clone.title or "")
+            fixed = ensure_ru_topic_title(
+                clone.title or "", rewrite_stub=rewrite_title_stub
+            )
             if fixed != clone.title:
                 clone.title = fixed
                 translated += 1
@@ -796,7 +854,9 @@ def build_active_topic_snapshots(
         for row in kept:
             if not _title_needs_ru(row.title or ""):
                 continue
-            fixed = ensure_ru_topic_title(row.title or "")
+            fixed = ensure_ru_topic_title(
+                row.title or "", rewrite_stub=rewrite_title_stub
+            )
             if fixed != row.title:
                 row.title = fixed
                 translated += 1
@@ -876,30 +936,48 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
     hid = 0
     hid_sponsored = 0
     title_fixed = 0
-    for row in rows:
-        if _snapshot_looks_sponsored(db, row):
-            row.status = ActiveTopicSnapshotStatus.SUPERSEDED
-            hid_sponsored += 1
-            continue
-        keys = member_claim_keys(row.member_refs, title=row.title)
-        if claimed and keys and _overlaps_claimed(keys, claimed):
-            row.status = ActiveTopicSnapshotStatus.PICKED
-            hid += 1
-            continue
-        # Backfill RU for pure Latin DE/EN cards left after a missed translate.
-        if _title_needs_ru(row.title or ""):
-            fixed = ensure_ru_topic_title(row.title or "")
-            if fixed != (row.title or "") and is_predominantly_russian(fixed):
-                row.title = fixed
-                title_fixed += 1
-        visible.append(row)
-    if hid or hid_sponsored or title_fixed:
-        db.flush()
-        logger.info(
-            "active_topics list hid_claimed=%s hid_sponsored=%s title_fixed=%s remaining=%s",
-            hid,
-            hid_sponsored,
-            title_fixed,
-            len(visible),
-        )
-    return rows[0].built_at, rows[0].window_hours, visible
+    rewrite_channel = None
+    rewrite_title_stub = None
+    needs_ru = any(_title_needs_ru(row.title or "") for row in rows)
+    if needs_ru:
+        try:
+            from common.grpc_client import build_rewrite_channel, rewrite_stub
+            from common.settings import CommonSettings
+
+            rewrite_channel = build_rewrite_channel(CommonSettings())
+            rewrite_title_stub = rewrite_stub(rewrite_channel)
+        except Exception as exc:
+            logger.warning("active_topics list rewrite stub unavailable: %s", exc)
+    try:
+        for row in rows:
+            if _snapshot_looks_sponsored(db, row):
+                row.status = ActiveTopicSnapshotStatus.SUPERSEDED
+                hid_sponsored += 1
+                continue
+            keys = member_claim_keys(row.member_refs, title=row.title)
+            if claimed and keys and _overlaps_claimed(keys, claimed):
+                row.status = ActiveTopicSnapshotStatus.PICKED
+                hid += 1
+                continue
+            # Backfill RU for pure Latin cards — via rewrite when local keys absent.
+            if _title_needs_ru(row.title or ""):
+                fixed = ensure_ru_topic_title(
+                    row.title or "", rewrite_stub=rewrite_title_stub
+                )
+                if fixed != (row.title or "") and is_predominantly_russian(fixed):
+                    row.title = fixed
+                    title_fixed += 1
+            visible.append(row)
+        if hid or hid_sponsored or title_fixed:
+            db.flush()
+            logger.info(
+                "active_topics list hid_claimed=%s hid_sponsored=%s title_fixed=%s remaining=%s",
+                hid,
+                hid_sponsored,
+                title_fixed,
+                len(visible),
+            )
+        return rows[0].built_at, rows[0].window_hours, visible
+    finally:
+        if rewrite_channel is not None:
+            rewrite_channel.close()
