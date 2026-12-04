@@ -1113,17 +1113,47 @@ def integration_list_theme_rewrite(
     from common.generation_hours import effective_daily_limit
     from db.enums import ThemeRewriteJobStatus
     from db.models import Draft, ThemeRewriteJob
-    from sqlalchemy import func
+    from sqlalchemy import and_, func, or_
 
-    stmt = select(ThemeRewriteJob).order_by(ThemeRewriteJob.queued_at.desc()).limit(100)
-    if status_filter:
-        stmt = stmt.where(ThemeRewriteJob.status.in_(status_filter))
-    rows = list(db.scalars(stmt))
+    # Live jobs always; terminal noise only for today (Europe/Minsk).
+    _LIVE = {
+        ThemeRewriteJobStatus.QUEUED,
+        ThemeRewriteJobStatus.IN_FLIGHT,
+        "running",
+    }
     start = (
         datetime.now(ZoneInfo("Europe/Minsk"))
         .replace(hour=0, minute=0, second=0, microsecond=0)
         .astimezone(UTC)
     )
+    stmt = select(ThemeRewriteJob).order_by(ThemeRewriteJob.queued_at.desc()).limit(100)
+    if status_filter:
+        live_statuses = [s for s in status_filter if s in _LIVE]
+        terminal_statuses = [s for s in status_filter if s not in _LIVE]
+        clauses = []
+        if live_statuses:
+            clauses.append(ThemeRewriteJob.status.in_(live_statuses))
+        if terminal_statuses:
+            clauses.append(
+                and_(
+                    ThemeRewriteJob.status.in_(terminal_statuses),
+                    ThemeRewriteJob.queued_at >= start,
+                )
+            )
+        if clauses:
+            stmt = stmt.where(or_(*clauses))
+        else:
+            stmt = stmt.where(ThemeRewriteJob.id.is_(None))
+    else:
+        stmt = stmt.where(
+            or_(
+                ThemeRewriteJob.status.in_(
+                    [ThemeRewriteJobStatus.QUEUED, ThemeRewriteJobStatus.IN_FLIGHT]
+                ),
+                ThemeRewriteJob.queued_at >= start,
+            )
+        )
+    rows = list(db.scalars(stmt))
     drafts_today = int(
         db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
     )
@@ -1155,6 +1185,7 @@ def integration_list_theme_rewrite(
                     **list_meta,
                     "active_topic_id": str(row.active_topic_id),
                     "angle": row.angle,
+                    "queued_at": row.queued_at.isoformat() if row.queued_at else None,
                 },
             )
             for row in rows
