@@ -10,12 +10,13 @@ from common.integration_reasons import (
     format_integration_error,
     is_body_too_short_message,
 )
+from common.theme_result_preview import RESULT_PREVIEW_METADATA_KEY
 from common.token_usage import TokenUsage
 from rewrite_app.db import new_session
 from rewrite_app.dedup import confirm_same_event
 from rewrite_app.enrich.enrichment import enrich_cluster
 from rewrite_app.prompt.versions import get_active_prompt_version
-from rewrite_app.rewrite.orchestrator import rewrite_cluster
+from rewrite_app.rewrite.orchestrator import RewriteRejectedError, rewrite_cluster
 from rewrite_app.rewrite.rotation import AllKeysExhaustedError
 from rewrite_app.settings import RewriteSettings
 from scribely.rewrite.v1 import rewrite_pb2, rewrite_pb2_grpc
@@ -25,6 +26,28 @@ logger = logging.getLogger(__name__)
 _NOT_IMPLEMENTED_MSG = (
     "{} is not implemented yet — scribely-rewrite business logic lands in Phase 4 (ТЗ §6.6)"
 )
+
+
+def _abort_with_preview(
+    context,
+    *,
+    code: grpc.StatusCode,
+    detail: str,
+    preview: dict | None,
+) -> None:
+    """FAILED_PRECONDITION (+ optional rejected title/body for Queue)."""
+    if preview:
+        payload = json.dumps(preview, ensure_ascii=False).encode("utf-8")
+        # Cap ~48KiB — enough for EN+RU bodies; metadata hard limits vary.
+        if len(payload) > 48_000:
+            trimmed = dict(preview)
+            for key in ("body_ru", "body_en"):
+                text = trimmed.get(key)
+                if isinstance(text, str) and len(text) > 6000:
+                    trimmed[key] = text[:6000] + "…"
+            payload = json.dumps(trimmed, ensure_ascii=False).encode("utf-8")
+        context.set_trailing_metadata(((RESULT_PREVIEW_METADATA_KEY, payload),))
+    context.abort(code, detail)
 
 
 def _manual_llm_force(llm_model: str, reasoning_effort: str) -> dict:
@@ -46,27 +69,40 @@ def _manual_llm_force(llm_model: str, reasoning_effort: str) -> dict:
     }
 
 
-def _abort_runtime_dead_letter(context, *, cluster_id: str, method: str, exc: RuntimeError) -> None:
+def _abort_runtime_dead_letter(
+    context,
+    *,
+    cluster_id: str,
+    method: str,
+    exc: RuntimeError,
+    preview: dict | None = None,
+) -> None:
     """Tag validation / regenerate dead-letters so worker does not show keys_exhausted."""
     detail = str(exc)
     lower = detail.lower()
     if is_body_too_short_message(detail):
-        context.abort(
-            grpc.StatusCode.FAILED_PRECONDITION,
-            format_integration_error(REASON_REWRITE_BODY_TOO_SHORT, detail),
+        _abort_with_preview(
+            context,
+            code=grpc.StatusCode.FAILED_PRECONDITION,
+            detail=format_integration_error(REASON_REWRITE_BODY_TOO_SHORT, detail),
+            preview=preview,
         )
     if any(
         token in lower
         for token in ("validation error", "body_en must", "body_ru must", "value error")
     ):
-        context.abort(
-            grpc.StatusCode.FAILED_PRECONDITION,
-            format_integration_error(REASON_REWRITE_VALIDATION_FAILED, detail),
+        _abort_with_preview(
+            context,
+            code=grpc.StatusCode.FAILED_PRECONDITION,
+            detail=format_integration_error(REASON_REWRITE_VALIDATION_FAILED, detail),
+            preview=preview,
         )
     logger.error("%s dead-letter for cluster %s: %s", method, cluster_id, exc)
-    context.abort(
-        grpc.StatusCode.INTERNAL,
-        format_integration_error(REASON_REWRITE_VALIDATION_FAILED, detail),
+    _abort_with_preview(
+        context,
+        code=grpc.StatusCode.INTERNAL,
+        detail=format_integration_error(REASON_REWRITE_VALIDATION_FAILED, detail),
+        preview=preview,
     )
 
 
@@ -275,6 +311,14 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                         exc.code,
                         f"all OpenRouter keys exhausted: {exc}",
                     ),
+                )
+            except RewriteRejectedError as exc:
+                _abort_runtime_dead_letter(
+                    context,
+                    cluster_id=request.context.cluster_id,
+                    method="RewriteCluster",
+                    exc=exc,
+                    preview=exc.preview,
                 )
             except RuntimeError as exc:
                 _abort_runtime_dead_letter(

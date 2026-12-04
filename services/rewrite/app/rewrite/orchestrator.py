@@ -20,6 +20,7 @@ from common.rewrite_output_locales import (
 )
 from common.seo_review import review_draft_seo
 from common.site_categories import site_category_prompt_block
+from common.theme_result_preview import preview_from_rewrite_payload
 from common.token_usage import TokenUsage
 from db.app_settings import get_setting
 from db.models import PromptVersion
@@ -38,6 +39,18 @@ from rewrite_app.settings import RewriteSettings
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+class RewriteRejectedError(RuntimeError):
+    """One-shot rewrite produced text that failed validation / quality gate.
+
+    ``preview`` is the raw or validated title/body so editors can read what the
+    model wrote even when the draft is not accepted.
+    """
+
+    def __init__(self, message: str, *, preview: dict | None = None):
+        super().__init__(message)
+        self.preview = preview or {}
+
 
 # One LLM rewrite pass only. Short body / validation / quality fail → surface to
 # the theme Queue for manual regenerate or skip (no auto length/fact editor).
@@ -357,6 +370,7 @@ def rewrite_cluster(
     provider_keys = settings.llm_provider_keys(db)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         attempts_used = attempt
+        data: dict = {}
         try:
             content, key_alias, model, token_usage = call_with_rotation(
                 db,
@@ -437,7 +451,10 @@ def rewrite_cluster(
             else:
                 review_report["quality_gate_mode"] = "advisory"
             if not approved and (gate_strict or critical_facts_block):
-                raise ValueError("quality gate failed: " + "; ".join(issues[:8]))
+                raise RewriteRejectedError(
+                    "quality gate failed: " + "; ".join(issues[:8]),
+                    preview=preview_from_rewrite_payload(result.model_dump()),
+                )
             if quality_usage is not None:
                 token_usage += quality_usage
             # Surface advisory failures as draft flags for Unum / Scribely queue.
@@ -451,13 +468,17 @@ def rewrite_cluster(
             return result, key_alias, model, token_usage, review_report
         except AllKeysExhaustedError:
             raise
+        except RewriteRejectedError:
+            raise
         except ValidationError as exc:
             logger.warning(
                 "rewrite one-shot validation failed: %s",
                 exc,
             )
-            last_error = exc
-            break
+            raise RewriteRejectedError(
+                f"RewriteCluster failed after {attempts_used} attempts: {exc}",
+                preview=preview_from_rewrite_payload(data),
+            ) from exc
         except (ValueError, KeyError) as exc:
             logger.warning("rewrite one-shot failed: %s", exc)
             last_error = exc

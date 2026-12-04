@@ -594,6 +594,8 @@ class ThemeRewriteJob(Base):
     cluster_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("news_cluster.id"))
     draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("draft.id"))
     error: Mapped[str | None] = mapped_column(Text)
+    # Rejected rewrite payload (title/body) so Queue can show what the model wrote.
+    result_preview: Mapped[dict | None] = mapped_column(JSONB)
     trace_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
 

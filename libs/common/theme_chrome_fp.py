@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 DISMISS_REASON = "dismissed: chrome_sponsor_false_positive"
 DISMISS_SPONSORED_REASON = "dismissed: sponsored_or_partner"
 DISMISS_THIN_REASON = "dismissed: theme_too_thin"
+DISMISS_EDITOR_SKIP = "dismissed: editor_skip"
 SUPERSEDED_BY_RETRY = "superseded_by_retry"
 
 # LLM / probe wording from *site chrome* only (AJ/TC nav). Real article
@@ -204,6 +205,19 @@ def dismiss_irreversible_thin_theme_failures(
         db.flush()
         logger.info("dismissed thin theme_jobs=%s floor=%s", len(dismissed), floor)
     return dismissed
+
+
+def skip_failed_theme_job(db: Session, job: ThemeRewriteJob) -> ThemeRewriteJob:
+    """Editor removes a failed Queue card — hide job, keep topic PICKED."""
+    if job.status != ThemeRewriteJobStatus.FAILED:
+        raise ValueError("theme_job_not_failed")
+    if is_dismissed_theme_job_error(job.error):
+        return job
+    job.error = DISMISS_EDITOR_SKIP
+    job.finished_at = job.finished_at or datetime.now(UTC)
+    db.flush()
+    logger.info("theme job editor_skip id=%s topic=%s", job.id, job.active_topic_id)
+    return job
 
 
 def sweep_theme_queue_noise(
