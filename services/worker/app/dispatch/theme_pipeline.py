@@ -52,8 +52,9 @@ DEFAULT_THEME_TTL_HOURS = 24
 THEME_IN_FLIGHT_TTL_MINUTES_KEY = "dispatch.theme_in_flight_ttl_minutes"
 DEFAULT_THEME_IN_FLIGHT_TTL_MINUTES = 15
 THEME_BATCH_SIZE = 1
-# Theme cards must clear sparse band after fulltext — иначе ~600 chars of water.
-THEME_MIN_SOURCE_CHARS = SPARSE_SOURCE_CHARS
+# Theme cards need enough corpus after fulltext; keep below sparse auto band so
+# 3–4 short wires can still clear (~600–900 chars) instead of dead-ending the Queue.
+THEME_MIN_SOURCE_CHARS = max(500, SPARSE_SOURCE_CHARS // 2)
 # Bound EnrichCluster / RewriteCluster so a hung rewrite service cannot pin the tick.
 THEME_GRPC_TIMEOUT_SEC = 600.0
 # Jobs started before this process cannot still be running here (redeploy / crash).
