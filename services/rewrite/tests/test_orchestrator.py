@@ -486,10 +486,10 @@ def test_rewrite_cluster_rejects_too_short_body(clean_db, prompt_version, monkey
         )
 
 
-def test_rewrite_cluster_fails_fast_on_short_body_without_length_editor(
+def test_rewrite_cluster_one_shot_no_auto_retry_on_short_body(
     clean_db, prompt_version, monkeypatch
 ):
-    """Short body must not burn a second LLM length-editor pass."""
+    """Short body / validation: exactly one LLM call, then Queue for manual regen."""
     from common.llm_providers import set_enabled_providers
 
     _enable_both_locales(clean_db)
@@ -514,7 +514,7 @@ def test_rewrite_cluster_fails_fast_on_short_body_without_length_editor(
         "common.site_categories.resolve_site_category_slug", lambda slug, **kw: slug or "world"
     )
 
-    with pytest.raises(RuntimeError, match="failed after"):
+    with pytest.raises(RuntimeError, match="failed after 1 attempts"):
         rewrite_cluster(
             clean_db,
             RewriteSettings(anthropic_api_key="editor-key"),
