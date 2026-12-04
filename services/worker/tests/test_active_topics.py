@@ -416,6 +416,34 @@ def test_restore_after_failed_job_returns_topic_to_list(clean_db):
     assert any(row.id == topic.id for row in listed)
 
 
+def test_dismiss_active_topic_hides_without_job(clean_db):
+    from common.active_topics import dismiss_active_topic
+    from db.models import ThemeRewriteJob
+    from sqlalchemy import select
+
+    sources = _add_sources(clean_db, prefix="dismiss")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="dismiss", emb=emb)
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    topic = rows[0]
+
+    dismiss_active_topic(clean_db, topic)
+    clean_db.commit()
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+
+    _, _, listed = list_active_topics(clean_db)
+    assert all(row.id != topic.id for row in listed)
+    assert clean_db.scalar(select(ThemeRewriteJob).limit(1)) is None
+
+    # Idempotent second dismiss.
+    dismiss_active_topic(clean_db, topic)
+    clean_db.commit()
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+
+
 def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
     from datetime import UTC, datetime
 

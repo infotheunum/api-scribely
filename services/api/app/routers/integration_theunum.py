@@ -715,6 +715,20 @@ class ActiveTopicReturnOut(BaseModel):
     status: str
 
 
+class ActiveTopicDismissIn(BaseModel):
+    active_topic_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+class ActiveTopicDismissItemOut(BaseModel):
+    active_topic_id: str
+    status: str
+
+
+class ActiveTopicDismissOut(BaseModel):
+    dismissed: list[ActiveTopicDismissItemOut] = Field(default_factory=list)
+    failed: list[dict] = Field(default_factory=list)
+
+
 class ThemeRewriteOut(BaseModel):
     job_id: str
     status: str
@@ -908,6 +922,50 @@ def integration_return_active_topic(
         raise
     db.commit()
     return ActiveTopicReturnOut(active_topic_id=str(topic.id), status=topic.status)
+
+
+@router.post(
+    "/pipeline/active-topics/dismiss",
+    response_model=ActiveTopicDismissOut,
+)
+def integration_dismiss_active_topics(
+    body: ActiveTopicDismissIn,
+    db: Session = Depends(get_db),
+) -> ActiveTopicDismissOut:
+    """Mark selected Trends as not relevant — PICKED, no rewrite job."""
+    from common.active_topics import dismiss_active_topic
+    from common.dispatch_mode import is_manual_dispatch
+    from db.models import ActiveTopicSnapshot
+
+    if not is_manual_dispatch(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="mode_is_auto")
+    if not body.active_topic_ids:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="active_topic_ids_required",
+        )
+
+    dismissed: list[ActiveTopicDismissItemOut] = []
+    failed: list[dict] = []
+    for topic_id in body.active_topic_ids:
+        topic = db.get(ActiveTopicSnapshot, topic_id)
+        if topic is None:
+            failed.append(
+                {"active_topic_id": str(topic_id), "error": "active_topic_not_found"}
+            )
+            continue
+        try:
+            dismiss_active_topic(db, topic)
+            dismissed.append(
+                ActiveTopicDismissItemOut(
+                    active_topic_id=str(topic.id),
+                    status=topic.status,
+                )
+            )
+        except ValueError as exc:
+            failed.append({"active_topic_id": str(topic_id), "error": str(exc)})
+    db.commit()
+    return ActiveTopicDismissOut(dismissed=dismissed, failed=failed)
 
 
 @router.get("/pipeline/manual-models")

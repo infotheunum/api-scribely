@@ -410,6 +410,29 @@ def _group_claim_keys(group: _TopicGroup) -> set[str]:
     return ids
 
 
+def _mark_topic_picked_with_siblings(
+    db: Session, topic: ActiveTopicSnapshot
+) -> ActiveTopicSnapshot:
+    """ACTIVE → PICKED for topic + overlapping ACTIVE siblings (same story)."""
+    keys = member_claim_keys(topic.member_refs, title=topic.title)
+    topic.status = ActiveTopicSnapshotStatus.PICKED
+    siblings = 0
+    for other in db.scalars(
+        select(ActiveTopicSnapshot).where(
+            ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE,
+            ActiveTopicSnapshot.id != topic.id,
+        )
+    ):
+        other_keys = member_claim_keys(other.member_refs, title=other.title)
+        if stories_overlap(keys, other_keys):
+            other.status = ActiveTopicSnapshotStatus.PICKED
+            siblings += 1
+    db.flush()
+    if siblings:
+        logger.info("active_topic claim id=%s also_picked_siblings=%s", topic.id, siblings)
+    return topic
+
+
 def claim_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSnapshot:
     """Mark topic picked so it leaves the editor list and stays out of rebuilds.
 
@@ -433,22 +456,24 @@ def claim_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSn
     if any(stories_overlap(keys, other) for other in claimed):
         raise ValueError("active_topic_same_story_already_taken")
 
-    topic.status = ActiveTopicSnapshotStatus.PICKED
-    siblings = 0
-    for other in db.scalars(
-        select(ActiveTopicSnapshot).where(
-            ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE,
-            ActiveTopicSnapshot.id != topic.id,
-        )
-    ):
-        other_keys = member_claim_keys(other.member_refs, title=other.title)
-        if stories_overlap(keys, other_keys):
-            other.status = ActiveTopicSnapshotStatus.PICKED
-            siblings += 1
-    db.flush()
-    if siblings:
-        logger.info("active_topic claim id=%s also_picked_siblings=%s", topic.id, siblings)
-    return topic
+    return _mark_topic_picked_with_siblings(db, topic)
+
+
+def dismiss_active_topic(db: Session, topic: ActiveTopicSnapshot) -> ActiveTopicSnapshot:
+    """Editor marks theme not relevant — leave Trends, no rewrite job.
+
+    Idempotent when already PICKED. Unlike claim for enqueue, overlap with an
+    earlier pick is fine: we still hide the card so junk does not stick around.
+    """
+    if topic.status == ActiveTopicSnapshotStatus.PICKED:
+        return topic
+    if topic.status != ActiveTopicSnapshotStatus.ACTIVE:
+        raise ValueError("active_topic_not_pickable")
+    if topic_has_live_theme_job(db, topic.id):
+        raise ValueError("active_topic_already_queued")
+    result = _mark_topic_picked_with_siblings(db, topic)
+    logger.info("active_topic dismissed id=%s", topic.id)
+    return result
 
 
 def topic_has_open_theme_job(db: Session, topic_id: uuid.UUID) -> bool:
