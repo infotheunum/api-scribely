@@ -48,6 +48,18 @@ def test_ensure_translates_english(monkeypatch):
     assert "Coinbase" in out
 
 
+def test_ensure_translates_german(monkeypatch):
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: "DAX снижается на открытии — в фокусе данные по занятости в США",
+    )
+    out = ensure_ru_topic_title(
+        "Dax aktuell: Dax verliert zu Handelsbeginn – US-Jobdaten im Fokus"
+    )
+    assert is_predominantly_russian(out)
+    assert "DAX" in out or "снижается" in out
+
+
 def test_ensure_reuses_memory_cache(monkeypatch):
     calls = {"n": 0}
 
