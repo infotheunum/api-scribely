@@ -1111,11 +1111,16 @@ def integration_list_theme_rewrite(
 
     from common.dispatch_mode import get_dispatch_mode
     from common.generation_hours import effective_daily_limit
+    from common.theme_chrome_fp import dismiss_chrome_sponsor_false_positive_jobs
     from db.enums import ThemeRewriteJobStatus
     from db.models import Draft, ThemeRewriteJob
     from sqlalchemy import and_, func, or_
 
-    # Live jobs always; terminal noise only for today (Europe/Minsk).
+    # Drop AJ/TC nav false-positive failures so Queue is not stuck on chrome noise.
+    if dismiss_chrome_sponsor_false_positive_jobs(db):
+        db.commit()
+
+    # Live jobs always; today's FAILED for retry — not done/cancelled/expired clutter.
     _LIVE = {
         ThemeRewriteJobStatus.QUEUED,
         ThemeRewriteJobStatus.IN_FLIGHT,
@@ -1150,7 +1155,10 @@ def integration_list_theme_rewrite(
                 ThemeRewriteJob.status.in_(
                     [ThemeRewriteJobStatus.QUEUED, ThemeRewriteJobStatus.IN_FLIGHT]
                 ),
-                ThemeRewriteJob.queued_at >= start,
+                and_(
+                    ThemeRewriteJob.status == ThemeRewriteJobStatus.FAILED,
+                    ThemeRewriteJob.queued_at >= start,
+                ),
             )
         )
     rows = list(db.scalars(stmt))
