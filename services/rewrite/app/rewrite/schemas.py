@@ -3,7 +3,11 @@ from __future__ import annotations
 import re
 
 from common.rewrite_body_format import normalize_body_paragraphs, paragraph_count
-from common.rewrite_body_limits import BODY_MIN_CHARS, SPARSE_BODY_MIN_CHARS
+from common.rewrite_body_limits import (
+    BODY_MIN_CHARS,
+    BODY_NEAR_MISS_CHARS,
+    SPARSE_BODY_MIN_CHARS,
+)
 from common.rewrite_output_locales import DEFAULT_OUTPUT_LOCALES, locale_enabled
 from common.ru_copy_cleanup import normalize_ru_copy_cleanup
 from common.ru_money_typography import normalize_ru_money_typography
@@ -195,7 +199,9 @@ class RewriteResultSchema(BaseModel):
                     f"(got {count})"
                 )
             length = len(body)
-            if length < body_min_chars:
+            # Accept near-miss (e.g. 1431 vs 1500) — full regenerate rarely adds
+            # real source mass and often dead-letters after MAX_ATTEMPTS.
+            if length + BODY_NEAR_MISS_CHARS < body_min_chars:
                 raise ValueError(
                     f"{field_name} must be at least {body_min_chars} chars (got {length})"
                 )
