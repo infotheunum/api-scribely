@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from common.rewrite_body_limits import BODY_MIN_CHARS
 
 # Machine-readable codes returned to api.theunum.io cron (integrations API).
@@ -40,15 +42,24 @@ def format_integration_error(code: str, message: str) -> str:
 
 
 def parse_integration_error_detail(message: str) -> tuple[str | None, str]:
-    if not message.startswith(_REASON_PREFIX):
-        return None, message
+    """Extract [reason=code] from the start or embedded in gRPC wrappers."""
+    if not message:
+        return None, ""
+    if message.startswith(_REASON_PREFIX):
+        start = 0
+    else:
+        # Worker stores grpc:StatusCode.…:[reason=code] …
+        start = message.find(_REASON_PREFIX)
+        if start < 0:
+            return None, message
+    code_start = start + len(_REASON_PREFIX)
     try:
-        end = message.index("]", len(_REASON_PREFIX))
+        end = message.index("]", code_start)
     except ValueError:
         return None, message
-    code = message[len(_REASON_PREFIX) : end]
+    code = message[code_start:end]
     rest = message[end + 1 :].lstrip()
-    return code or None, rest
+    return code or None, rest or message
 
 
 def resolve_integration_error_code(message: str) -> str:
@@ -67,17 +78,34 @@ def is_body_too_short_message(message: str) -> bool:
     )
 
 
+_BODY_LEN_RE = re.compile(
+    r"(body_ru|body_en)\s+must be at least\s+(\d+)\s+chars\s+\(got\s+(\d+)\)",
+    re.IGNORECASE,
+)
+
+
 def theme_editor_error_message(message: str, *, reason_code: str | None = None) -> str:
-    """Human copy for Unum Queue under a failed theme card."""
-    code = reason_code or resolve_integration_error_code(message)
-    if code == REASON_REWRITE_BODY_TOO_SHORT or is_body_too_short_message(message):
-        # Prefer concrete got/min when present: body_ru must be at least 1500 chars (got 1431)
-        detail = ""
-        lower = (message or "").lower()
-        for field in ("body_ru", "body_en"):
-            if field in lower:
-                detail = f" ({field})"
-                break
+    """Human copy for Unum Queue under a failed theme card.
+
+    Idempotent: already-human Russian hints are returned unchanged so list/webhook
+    can safely re-run this on stored job.error.
+    """
+    text = (message or "").strip()
+    if text.startswith("Короткий текст") or text.startswith("Черновик не прошёл"):
+        return text[:500]
+    code = reason_code or resolve_integration_error_code(text)
+    if code == REASON_REWRITE_BODY_TOO_SHORT or is_body_too_short_message(text):
+        match = _BODY_LEN_RE.search(text)
+        if match:
+            field, need, got = match.group(1), match.group(2), match.group(3)
+            detail = f" ({field}: {got} < {need})"
+        else:
+            detail = ""
+            lower = text.lower()
+            for field in ("body_ru", "body_en"):
+                if field in lower:
+                    detail = f" ({field})"
+                    break
         return (
             f"Короткий текст{detail} — черновик не принят. "
             "Перегенерируйте вручную или пропустите тему."
@@ -87,8 +115,11 @@ def theme_editor_error_message(message: str, *, reason_code: str | None = None) 
             "Черновик не прошёл валидацию. "
             "Перегенерируйте вручную или пропустите тему."
         )
-    _, rest = parse_integration_error_detail(message or "")
-    return (rest or message or "Ошибка генерации.")[:500]
+    _, rest = parse_integration_error_detail(text)
+    # Never leak raw gRPC dumps into the editor Queue.
+    if rest.startswith("grpc:") or "StatusCode." in rest:
+        return "Ошибка генерации. Перегенерируйте вручную или пропустите тему."
+    return (rest or text or "Ошибка генерации.")[:500]
 
 
 def resolve_theme_job_reason(error: str | None) -> str | None:

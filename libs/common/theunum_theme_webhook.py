@@ -35,7 +35,10 @@ def _auth_token() -> str:
 
 def theme_rewrite_payload(job: Any) -> dict[str, Any]:
     """Serialize ThemeRewriteJob (ORM) for Unum webhook + AdminRealtime."""
-    from common.integration_reasons import resolve_theme_job_reason
+    from common.integration_reasons import (
+        resolve_theme_job_reason,
+        theme_editor_error_message,
+    )
 
     status = getattr(job.status, "value", job.status)
     status_s = str(status)
@@ -44,8 +47,10 @@ def theme_rewrite_payload(job: Any) -> dict[str, Any]:
     started = getattr(job, "started_at", None)
     finished = getattr(job, "finished_at", None)
     queued = getattr(job, "queued_at", None)
-    error = job.error
+    raw_error = job.error
     failed = status_s == "failed"
+    # Always editor-facing copy — never leak grpc:StatusCode dumps to Unum.
+    error = theme_editor_error_message(raw_error) if failed and raw_error else raw_error
     return {
         "job_id": str(job.id),
         "status": status_s,
@@ -55,7 +60,7 @@ def theme_rewrite_payload(job: Any) -> dict[str, Any]:
         "draft_id": str(draft_id) if draft_id else None,
         "angle": job.angle,
         "error": error,
-        "reason_code": resolve_theme_job_reason(error) if failed else None,
+        "reason_code": resolve_theme_job_reason(raw_error) if failed else None,
         "can_retry": failed,
         "can_skip": failed,
         "queued_by": job.queued_by,

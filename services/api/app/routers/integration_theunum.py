@@ -1222,7 +1222,10 @@ def integration_list_theme_rewrite(
         "queued_waiting": queued_waiting,
         "mode": get_dispatch_mode(db).value,
     }
-    from common.integration_reasons import resolve_theme_job_reason
+    from common.integration_reasons import (
+        resolve_theme_job_reason,
+        theme_editor_error_message,
+    )
 
     return ThemeRewriteListOut(
         items=[
@@ -1231,7 +1234,11 @@ def integration_list_theme_rewrite(
                 status=row.status,
                 title=row.title or "",
                 draft_id=str(row.draft_id) if row.draft_id else None,
-                error=row.error,
+                error=(
+                    theme_editor_error_message(row.error)
+                    if row.status == ThemeRewriteJobStatus.FAILED and row.error
+                    else row.error
+                ),
                 llm_model=row.llm_model,
                 reasoning_effort=row.reasoning_effort,
                 meta={
