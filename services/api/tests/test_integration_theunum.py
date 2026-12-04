@@ -641,6 +641,66 @@ def test_integration_return_active_topic_after_failure(client, clean_db):
     assert clean_db.get(ActiveTopicSnapshot, topic.id).status == ActiveTopicSnapshotStatus.ACTIVE
 
 
+def test_integration_dismiss_active_topics(client, clean_db):
+    from common.dispatch_mode import set_dispatch_mode
+    from db.enums import ActiveTopicSnapshotStatus, DispatchMode
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+    from sqlalchemy import select
+
+    set_dispatch_mode(clean_db, DispatchMode.MANUAL)
+    a = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=6,
+        title="Dismiss A",
+        score=2.0,
+        material_count=3,
+        source_count=2,
+        headlines=["A"],
+        member_refs=[{"raw_item_id": str(__import__("uuid").uuid4())}],
+        status=ActiveTopicSnapshotStatus.ACTIVE,
+    )
+    b = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=6,
+        title="Dismiss B",
+        score=1.0,
+        material_count=3,
+        source_count=2,
+        headlines=["B"],
+        member_refs=[{"raw_item_id": str(__import__("uuid").uuid4())}],
+        status=ActiveTopicSnapshotStatus.ACTIVE,
+    )
+    clean_db.add_all([a, b])
+    clean_db.commit()
+
+    resp = client.post(
+        "/integrations/theunum/v1/pipeline/active-topics/dismiss",
+        headers=AUTH_HEADERS,
+        json={"active_topic_ids": [str(a.id), str(b.id)]},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert {row["active_topic_id"] for row in body["dismissed"]} == {
+        str(a.id),
+        str(b.id),
+    }
+    assert body["failed"] == []
+    clean_db.refresh(a)
+    clean_db.refresh(b)
+    assert a.status == ActiveTopicSnapshotStatus.PICKED
+    assert b.status == ActiveTopicSnapshotStatus.PICKED
+    assert clean_db.scalar(select(ThemeRewriteJob).limit(1)) is None
+
+    listed = client.get(
+        "/integrations/theunum/v1/pipeline/active-topics",
+        headers=AUTH_HEADERS,
+    )
+    assert listed.status_code == 200
+    ids = {item["id"] for item in listed.json().get("items", [])}
+    assert str(a.id) not in ids
+    assert str(b.id) not in ids
+
+
 def test_integration_list_dismisses_chrome_sponsor_fp_failed(client, clean_db):
     from common.dispatch_mode import set_dispatch_mode
     from common.theme_chrome_fp import DISMISS_REASON
