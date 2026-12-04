@@ -52,6 +52,7 @@ def test_theme_rewrite_payload_short_body_failure_hints() -> None:
     assert payload["can_retry"] is True
     assert payload["can_skip"] is True
     assert payload["reason_code"] == "rewrite_body_too_short"
+    assert payload["generation_attempt"] == 1
 
 
 def test_theme_rewrite_payload_strips_raw_grpc_short_body() -> None:
