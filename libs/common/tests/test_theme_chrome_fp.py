@@ -16,10 +16,12 @@ def test_detects_aj_and_tc_chrome_errors():
     assert is_chrome_sponsor_false_positive_error(
         "sponsored/partner source marker «in partnership with»"
     )
-    assert is_chrome_sponsor_false_positive_error("Sponsored")
-    assert is_chrome_sponsor_false_positive_error(
+    # Real article badges must stay failed — do not bounce them back to Trends.
+    assert not is_chrome_sponsor_false_positive_error("Sponsored")
+    assert not is_chrome_sponsor_false_positive_error(
         'Material is marked as "Sponsored" on the coingape.com source'
     )
+    assert not is_chrome_sponsor_false_positive_error("Source is marked as 'Sponsored'")
     assert not is_chrome_sponsor_false_positive_error("body_ru too short")
     assert not is_chrome_sponsor_false_positive_error("theme_sources_too_thin:614<1000")
     assert not is_chrome_sponsor_false_positive_error(None)

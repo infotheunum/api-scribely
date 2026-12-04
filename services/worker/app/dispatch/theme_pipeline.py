@@ -454,6 +454,8 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
 
                 _persist_cluster_context(db, cluster.id, enrich_resp.context)
                 if enrich_resp.context.political_core or enrich_resp.context.promotional_or_partner:
+                    # Keep topic PICKED so Trends never re-offers sponsored /
+                    # political-core material after an enrich exclusion.
                     job.status = ThemeRewriteJobStatus.FAILED
                     job.error = enrich_resp.context.exclusion_evidence or "excluded_by_enrich_flags"
                     job.finished_at = datetime.now(UTC)
