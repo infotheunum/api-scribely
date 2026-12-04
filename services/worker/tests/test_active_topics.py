@@ -58,7 +58,11 @@ def _add_clusters(db, *, sources: list[Source], prefix: str, emb: list[float]) -
         db.commit()
 
 
-def test_build_active_topics_counts_materials_and_sources(clean_db):
+def test_build_active_topics_counts_materials_and_sources(clean_db, monkeypatch):
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
     sources = _add_sources(clean_db, prefix="a")
     # Unit embedding so cosine merge fires across the three clusters.
     emb = [1.0] + [0.0] * 15
@@ -71,11 +75,64 @@ def test_build_active_topics_counts_materials_and_sources(clean_db):
     assert top.material_count >= 3
     assert top.source_count >= 3
     assert top.status == ActiveTopicSnapshotStatus.ACTIVE
+    assert top.title.startswith("Тема:")
 
     built_at, window, listed = list_active_topics(clean_db)
     assert built_at is not None
     assert window == 6
     assert listed
+
+
+def test_best_title_prefers_russian_among_mixed(clean_db, monkeypatch):
+    from common.active_topics import _best_title
+    from sqlalchemy import select
+
+    # No network — if EN wins somehow, translate would still run.
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: title,
+    )
+    sources = _add_sources(clean_db, prefix="mix", count=2)
+    emb = [1.0] + [0.0] * 15
+    cluster = NewsCluster(
+        trace_id="mix-t0",
+        priority_score=5.0,
+        topic_status=TopicStatus.IN_TOPIC,
+        embedding=emb,
+    )
+    clean_db.add(cluster)
+    clean_db.commit()
+    clean_db.add(
+        RawItem(
+            source_id=sources[0].id,
+            external_id="mix-en",
+            url="https://example.com/mix/en",
+            title="Coinbase calls Code Red on quantum",
+            body="x" * 400,
+            language="en",
+            trace_id="mix-t0",
+            cluster_id=cluster.id,
+            embedding=emb,
+            is_full_text=True,
+        )
+    )
+    clean_db.add(
+        RawItem(
+            source_id=sources[1].id,
+            external_id="mix-ru",
+            url="https://example.com/mix/ru",
+            title="Coinbase объявил Code Red по квантовой защите",
+            body="y" * 200,
+            language="ru",
+            trace_id="mix-t0",
+            cluster_id=cluster.id,
+            embedding=emb,
+            is_full_text=False,
+        )
+    )
+    clean_db.commit()
+    items = list(clean_db.scalars(select(RawItem).where(RawItem.cluster_id == cluster.id)))
+    assert "объявил" in _best_title(items)
 
 
 def test_claim_hides_topic_from_list_and_blocks_double_claim(clean_db):
