@@ -39,9 +39,9 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-# Short body_ru (<1500) is the main dead-letter path; give one extra regenerate
-# before deferring the cluster for six hours and starving the fresh queue.
-MAX_ATTEMPTS = 3
+# Quality / JSON repair may get one editor pass. Body-length fails fail-fast
+# (no length-editor loop) — editor retries or skips from the theme queue.
+MAX_ATTEMPTS = 2
 QUALITY_REQUIRED_FACT_LIMIT = 12
 QUALITY_REQUIRED_NUMBER_LIMIT = 3
 
@@ -346,7 +346,7 @@ def rewrite_cluster(
     retry_note = ""
     previous_draft_json = ""
     provider_keys = settings.llm_provider_keys(db)
-    length_editor_active = False
+    fact_editor_active = False
     active_bodies = " и ".join(
         name
         for name, code in (("body_en", "en"), ("body_ru", "ru"))
@@ -356,7 +356,7 @@ def rewrite_cluster(
         try:
             editor_preferred_alias = (
                 "anthropic"
-                if length_editor_active and provider_keys.get("anthropic")
+                if fact_editor_active and provider_keys.get("anthropic")
                 else prefer_key_alias
             )
             content, key_alias, model, token_usage = call_with_rotation(
@@ -461,31 +461,19 @@ def rewrite_cluster(
                 exc,
             )
             last_error = exc
-            if _is_body_length_error(exc) and previous_draft_json:
-                length_editor_active = True
-                retry_note = (
-                    "\n\nРЕДАКТОРСКИЙ ПРОХОД ПО ДЛИНЕ. Ниже предыдущий JSON-черновик, "
-                    "который нельзя заменять новым сюжетом. Верни полный JSON в той же схеме. "
-                    f"Расширь {active_bodies} до {profile.target_min}–"
-                    f"{profile.target_max} символов "
-                    f"(но не менее {profile.hard_min}), "
-                    "сохранив все подтвержденные факты, даты, цифры, имена и три абзаца. "
-                    "Дополняй только сведениями из исходных материалов; не добавляй новых фактов "
-                    "и не меняй смысл.\n\n"
-                    f"ПРЕДЫДУЩИЙ_JSON:\n{previous_draft_json}"
-                )
-            else:
-                length_editor_active = False
-                retry_note = (
-                    f"\n\nПРЕДЫДУЩИЙ ОТВЕТ ОТКЛОНЁН: {str(exc)[:400]}. "
-                    f"{active_bodies}: hard-min {profile.hard_min} "
-                    f"(цель {profile.target_min}–{profile.target_max}; "
-                    f"свыше {BODY_SOFT_MAX_CHARS} допустимо), ровно 3 абзаца "
-                    f"через \\n\\n. Активные языки: {', '.join(locales)}. "
-                    f"Если коротко — РАСШИРЬ тот же смысл только материалом "
-                    f"из источников (контекст, атрибуция, пояснения). "
-                    f"НЕ выдумывай цифры/%/суммы/даты и НЕ меняй сюжет."
-                )
+            # Short body: do not burn LLM on length-editor retries. Surface once
+            # to the theme/auto queue for manual regenerate or skip.
+            if _is_body_length_error(exc):
+                break
+            fact_editor_active = False
+            retry_note = (
+                f"\n\nПРЕДЫДУЩИЙ ОТВЕТ ОТКЛОНЁН: {str(exc)[:400]}. "
+                f"{active_bodies}: hard-min {profile.hard_min} "
+                f"(цель {profile.target_min}–{profile.target_max}; "
+                f"свыше {BODY_SOFT_MAX_CHARS} допустимо), ровно 3 абзаца "
+                f"через \\n\\n. Активные языки: {', '.join(locales)}. "
+                f"НЕ выдумывай цифры/%/суммы/даты и НЕ меняй сюжет."
+            )
         except (ValueError, KeyError) as exc:
             logger.warning(
                 "rewrite attempt %d/%d failed: %s",
@@ -495,7 +483,7 @@ def rewrite_cluster(
             )
             last_error = exc
             if previous_draft_json:
-                length_editor_active = True
+                fact_editor_active = True
                 retry_note = (
                     f"\n\nРЕДАКТОРСКИЙ ПРОХОД ПО ФАКТАМ. Замечания проверки: {str(exc)[:1200]}. "
                     "Ниже предыдущий JSON-черновик. Верни полный JSON в той же схеме, "
@@ -505,6 +493,7 @@ def rewrite_cluster(
                     f"ПРЕДЫДУЩИЙ_JSON:\n{previous_draft_json}"
                 )
             else:
+                fact_editor_active = False
                 retry_note = (
                     f"\n\nПРЕДЫДУЩИЙ ОТВЕТ ОТКЛОНЁН ПРОВЕРКОЙ: {str(exc)[:1200]}. "
                     "Исправь только перечисленные нарушения, сверяясь с оригиналами. "

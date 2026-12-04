@@ -5,8 +5,10 @@ import logging
 
 import grpc
 from common.integration_reasons import (
+    REASON_REWRITE_BODY_TOO_SHORT,
     REASON_REWRITE_VALIDATION_FAILED,
     format_integration_error,
+    is_body_too_short_message,
 )
 from common.token_usage import TokenUsage
 from rewrite_app.db import new_session
@@ -48,6 +50,11 @@ def _abort_runtime_dead_letter(context, *, cluster_id: str, method: str, exc: Ru
     """Tag validation / regenerate dead-letters so worker does not show keys_exhausted."""
     detail = str(exc)
     lower = detail.lower()
+    if is_body_too_short_message(detail):
+        context.abort(
+            grpc.StatusCode.FAILED_PRECONDITION,
+            format_integration_error(REASON_REWRITE_BODY_TOO_SHORT, detail),
+        )
     if any(
         token in lower
         for token in ("validation error", "body_en must", "body_ru must", "value error")

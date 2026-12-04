@@ -1209,6 +1209,8 @@ def integration_list_theme_rewrite(
         "queued_waiting": queued_waiting,
         "mode": get_dispatch_mode(db).value,
     }
+    from common.integration_reasons import resolve_theme_job_reason
+
     return ThemeRewriteListOut(
         items=[
             ThemeRewriteOut(
@@ -1224,6 +1226,13 @@ def integration_list_theme_rewrite(
                     "active_topic_id": str(row.active_topic_id),
                     "angle": row.angle,
                     "queued_at": row.queued_at.isoformat() if row.queued_at else None,
+                    "reason_code": (
+                        resolve_theme_job_reason(row.error)
+                        if row.status == ThemeRewriteJobStatus.FAILED
+                        else None
+                    ),
+                    "can_retry": row.status == ThemeRewriteJobStatus.FAILED,
+                    "can_skip": row.status == ThemeRewriteJobStatus.FAILED,
                 },
             )
             for row in rows

@@ -308,7 +308,7 @@ def test_dispatch_defers_short_rewrite_instead_of_permanently_blocking(clean_db)
         patch("worker_app.dispatch.pipeline.build_rewrite_channel"),
         _no_sponsor_probe(),
     ):
-        assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 1}
+        # Short body: one fail, then deferred — no second auto LLM burn.
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 1}
         assert run_dispatch_cycle(clean_db) == {"dispatched": 0, "failed": 0}
 
@@ -316,7 +316,7 @@ def test_dispatch_defers_short_rewrite_instead_of_permanently_blocking(clean_db)
     assert (
         clean_db.get(AppSetting, FAILED_QUEUE_SETTING_KEY).value[str(cluster.id)]["failures"] == 2
     )
-    assert stub.RewriteCluster.call_count == 2
+    assert stub.RewriteCluster.call_count == 1
 
 
 def test_dispatch_quarantines_core_political_cluster_before_rewrite(clean_db):
