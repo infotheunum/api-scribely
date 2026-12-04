@@ -68,20 +68,20 @@ AUTO_REBUILD_COOLDOWN_KEY = "dispatch.active_topics_auto_rebuild_cooldown_sec"
 DEFAULT_AUTO_REBUILD_COOLDOWN_SEC = 120
 LAST_AUTO_REBUILD_AT_KEY = "dispatch.active_topics_last_auto_rebuild_at"
 
-# Rolling lookback: wide enough that quiet RSS hours do not empty Trends,
-# while recency boost still puts the freshest stories first.
-DEFAULT_WINDOW_HOURS = 3
+# Rolling lookback: midday/quiet RSS hours rarely yield 8 multi-source cards
+# in 3h — 6h keeps Trends usable while recency boost still prefers fresher.
+DEFAULT_WINDOW_HOURS = 6
 DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
 DEFAULT_PICK_RETENTION_HOURS = 48
 # Keep prior ACTIVE up to this age when the new build is sparse.
-DEFAULT_CARRY_HOURS = 6
+DEFAULT_CARRY_HOURS = 12
 # Target minimum cards after rebuild (carry fills the gap; hard cap still 40).
 DEFAULT_LIST_FLOOR = 8
-# When the normal window yields zero pickable topics, widen once so Trends
-# is not left blank after editors claim the only cards in the short window.
-STARVATION_WINDOW_HOURS = 12
+# When the normal window is empty OR below list_floor, widen once so Trends
+# is not thin after editors claim cards or during quiet news hours.
+STARVATION_WINDOW_HOURS = 18
 STARVATION_MIN_MATERIALS = 2
 STARVATION_MIN_SOURCES = 1
 # Weight of freshness vs volume so hourly rebuild prefers newer stories
@@ -726,13 +726,16 @@ def build_active_topic_snapshots(
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
-    # Starvation: short window emptied and nothing carryable → widen lookback.
-    # previous_active alone is not enough: list hides claimed twins and Trends
-    # stayed blank while starvation refused to run.
-    if not scored and not carryable_previous and window_hours < STARVATION_WINDOW_HOURS:
+    # Starvation: short/thin window (below list_floor after carry) → widen once.
+    # Midday often has 1–2 cards in 6h; old logic only widened on total empty.
+    visible_budget = len(scored) + len(carryable_previous)
+    if visible_budget < list_floor and window_hours < STARVATION_WINDOW_HOURS:
         starve_since = moment - timedelta(hours=STARVATION_WINDOW_HOURS)
         starve_min_m = min(min_materials, STARVATION_MIN_MATERIALS)
         starve_min_s = min(min_sources, STARVATION_MIN_SOURCES)
+        existing_keys = [_group_claim_keys(g) for _, g in scored]
+        for old in carryable_previous:
+            existing_keys.append(member_claim_keys(old.member_refs, title=old.title))
         clusters = list(
             db.scalars(
                 select(NewsCluster)
@@ -775,7 +778,7 @@ def build_active_topic_snapshots(
                     group.titles.append(item.title.strip())
                 if item.source_id:
                     group.source_ids.add(item.source_id)
-        scored = []
+        starve_scored: list[tuple[float, _TopicGroup]] = []
         skipped_picked = 0
         skipped_stale = 0
         for group in groups:
@@ -787,8 +790,11 @@ def build_active_topic_snapshots(
             if newest is None or newest < starve_since:
                 skipped_stale += 1
                 continue
-            if _overlaps_claimed(_group_claim_keys(group), claimed):
+            keys = _group_claim_keys(group)
+            if _overlaps_claimed(keys, claimed):
                 skipped_picked += 1
+                continue
+            if any(stories_overlap(keys, other) for other in existing_keys if other):
                 continue
             rank = (
                 material_count * 1.0
@@ -798,14 +804,25 @@ def build_active_topic_snapshots(
                     newest, moment=moment, window_hours=STARVATION_WINDOW_HOURS
                 )
             )
-            scored.append((rank, group))
-        scored.sort(key=lambda row: row[0], reverse=True)
+            starve_scored.append((rank, group))
+            existing_keys.append(keys)
+        starve_scored.sort(key=lambda row: row[0], reverse=True)
+        if not scored:
+            scored = starve_scored
+        else:
+            # Pad thin short-window list; keep fresher short-window ranks first.
+            scored = scored + starve_scored
+            scored.sort(key=lambda row: row[0], reverse=True)
         since = starve_since
         window_hours = STARVATION_WINDOW_HOURS
         logger.info(
-            "active_topics starvation_fill candidates=%s window_h=%s "
-            "min_materials=%s min_sources=%s clusters=%s",
+            "active_topics starvation_fill candidates=%s added=%s "
+            "prior_visible=%s floor=%s window_h=%s min_materials=%s "
+            "min_sources=%s clusters=%s",
             len(scored),
+            len(starve_scored),
+            visible_budget,
+            list_floor,
             window_hours,
             starve_min_m,
             starve_min_s,
