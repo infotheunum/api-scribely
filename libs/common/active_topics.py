@@ -29,15 +29,24 @@ MIN_SOURCES_KEY = "dispatch.active_topics_min_sources"
 MERGE_THRESHOLD_KEY = "dispatch.active_topics_merge_threshold"
 # Keep picked topics out of rebuild for this many hours (covers double-gen).
 PICK_RETENTION_HOURS_KEY = "dispatch.active_topics_pick_retention_hours"
+# Re-surface previous ACTIVE cards when the lookback window is thin.
+CARRY_HOURS_KEY = "dispatch.active_topics_carry_hours"
+LIST_FLOOR_KEY = "dispatch.active_topics_list_floor"
 
-# Align with hourly Trends cron: each rebuild shows themes from the last hour.
-DEFAULT_WINDOW_HOURS = 1
+# Rolling lookback: wide enough that quiet RSS hours do not empty Trends,
+# while recency boost still puts the freshest stories first.
+DEFAULT_WINDOW_HOURS = 3
 DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
 DEFAULT_PICK_RETENTION_HOURS = 48
-# Weight of freshness vs volume so hourly rebuild prefers newer stories.
-_RECENCY_RANK_WEIGHT = 10.0
+# Keep prior ACTIVE up to this age when the new build is sparse.
+DEFAULT_CARRY_HOURS = 6
+# Target minimum cards after rebuild (carry fills the gap; hard cap still 40).
+DEFAULT_LIST_FLOOR = 8
+# Weight of freshness vs volume so hourly rebuild prefers newer stories
+# (must outweigh a +1 source gap across the lookback window).
+_RECENCY_RANK_WEIGHT = 16.0
 # Jaccard overlap of cluster/url keys vs a picked topic → skip on rebuild.
 _PICK_OVERLAP_FLOOR = 0.45
 
@@ -482,10 +491,37 @@ def _overlaps_claimed(group_ids: set[str], claimed: list[set[str]]) -> bool:
     return False
 
 
+def _clone_active_snapshot(
+    old: ActiveTopicSnapshot,
+    *,
+    moment: datetime,
+    window_hours: int,
+) -> ActiveTopicSnapshot:
+    """Re-emit a previous ACTIVE card into the new snapshot batch."""
+    return ActiveTopicSnapshot(
+        id=uuid.uuid4(),
+        built_at=moment,
+        window_hours=window_hours,
+        title=old.title,
+        score=float(old.score or 0.0),
+        material_count=int(old.material_count or 0),
+        source_count=int(old.source_count or 0),
+        headlines=list(old.headlines or []),
+        member_refs=list(old.member_refs or []),
+        status=ActiveTopicSnapshotStatus.ACTIVE,
+    )
+
+
 def build_active_topic_snapshots(
     db: Session, *, now: datetime | None = None
 ) -> list[ActiveTopicSnapshot]:
-    """Supersede previous active rows and insert a new hourly snapshot set."""
+    """Supersede previous active rows and insert a new hourly snapshot set.
+
+    Never empties the editor list on a thin rebuild: previous ACTIVE cards
+    are carried forward (within carry hours) until the list floor is met.
+    If the lookback yields zero candidates and there is nothing to carry,
+    existing ACTIVE rows are left untouched.
+    """
     moment = now or datetime.now(UTC)
     window_hours = max(1, int(get_setting(db, WINDOW_HOURS_KEY, DEFAULT_WINDOW_HOURS)))
     min_materials = max(1, int(get_setting(db, MIN_MATERIALS_KEY, DEFAULT_MIN_MATERIALS)))
@@ -495,8 +531,14 @@ def build_active_topic_snapshots(
         window_hours,
         int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
     )
+    carry_hours = max(
+        window_hours,
+        int(get_setting(db, CARRY_HOURS_KEY, DEFAULT_CARRY_HOURS)),
+    )
+    list_floor = max(1, int(get_setting(db, LIST_FLOOR_KEY, DEFAULT_LIST_FLOOR)))
     since = moment - timedelta(hours=window_hours)
     pick_since = moment - timedelta(hours=pick_retention)
+    carry_since = moment - timedelta(hours=carry_hours)
 
     clusters = list(
         db.scalars(
@@ -542,15 +584,19 @@ def build_active_topic_snapshots(
         )
         .values(status=ActiveTopicSnapshotStatus.SUPERSEDED)
     )
-    # Only unpicked cards roll forward; PICKED stay hidden until retention expires.
-    db.execute(
-        update(ActiveTopicSnapshot)
-        .where(ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE)
-        .values(status=ActiveTopicSnapshotStatus.SUPERSEDED)
-    )
 
     claimed = _claimed_story_key_sets(db, since=pick_since)
-    created: list[ActiveTopicSnapshot] = []
+    previous_active = list(
+        db.scalars(
+            select(ActiveTopicSnapshot)
+            .where(
+                ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE,
+                ActiveTopicSnapshot.created_at >= carry_since,
+            )
+            .order_by(ActiveTopicSnapshot.score.desc())
+        )
+    )
+
     scored: list[tuple[float, _TopicGroup]] = []
     skipped_picked = 0
     skipped_stale = 0
@@ -594,6 +640,8 @@ def build_active_topic_snapshots(
         if keys:
             prior_ru.append((keys, old.title.strip()))
 
+    drafted: list[ActiveTopicSnapshot] = []
+    drafted_keys: list[set[str]] = []
     translated = 0
     reused = 0
     for rank, group in scored[:40]:
@@ -651,16 +699,63 @@ def build_active_topic_snapshots(
             member_refs=member_refs,
             status=ActiveTopicSnapshotStatus.ACTIVE,
         )
+        drafted.append(row)
+        drafted_keys.append(group_keys)
+
+    # Pad thin lookbacks with still-fresh previous ACTIVE cards (not claimed,
+    # not already in this batch) until list_floor or hard cap 40.
+    carried = 0
+    for old in previous_active:
+        if len(drafted) >= list_floor or len(drafted) >= 40:
+            break
+        keys = member_claim_keys(old.member_refs, title=old.title)
+        if not keys:
+            continue
+        if _overlaps_claimed(keys, claimed):
+            continue
+        if any(stories_overlap(keys, other) for other in drafted_keys):
+            continue
+        clone = _clone_active_snapshot(old, moment=moment, window_hours=window_hours)
+        drafted.append(clone)
+        drafted_keys.append(keys)
+        carried += 1
+
+    if not drafted:
+        # Thin/empty lookback — keep the current editor list intact.
+        logger.info(
+            "active_topics empty_rebuild_kept_previous previous=%s window_h=%s "
+            "clusters_scanned=%s skipped_picked=%s skipped_stale=%s",
+            len(previous_active),
+            window_hours,
+            len(clusters),
+            skipped_picked,
+            skipped_stale,
+        )
+        return list(previous_active)
+
+    # Only unpicked cards roll forward; PICKED stay hidden until retention expires.
+    db.execute(
+        update(ActiveTopicSnapshot)
+        .where(ActiveTopicSnapshot.status == ActiveTopicSnapshotStatus.ACTIVE)
+        .values(status=ActiveTopicSnapshotStatus.SUPERSEDED)
+    )
+
+    created: list[ActiveTopicSnapshot] = []
+    for row in drafted[:40]:
         db.add(row)
         created.append(row)
 
     db.flush()
     stats = cache_stats()
     logger.info(
-        "active_topics built=%s window_h=%s clusters_scanned=%s skipped_picked=%s "
-        "skipped_stale=%s title_reused=%s title_translated=%s title_cache=%s",
+        "active_topics built=%s carried=%s window_h=%s carry_h=%s floor=%s "
+        "clusters_scanned=%s skipped_picked=%s skipped_stale=%s "
+        "title_reused=%s title_translated=%s title_cache=%s",
         len(created),
+        carried,
         window_hours,
+        carry_hours,
+        list_floor,
         len(clusters),
         skipped_picked,
         skipped_stale,

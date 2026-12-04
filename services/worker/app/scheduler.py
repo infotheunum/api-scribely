@@ -175,10 +175,10 @@ def _run_dispatch_tick() -> None:
 
 
 def _run_active_topics_tick() -> None:
-    """Hourly Актуальная тема snapshot — once per hour in auto and manual.
+    """Hourly Актуальная тема snapshot — every hour 24/7 in auto and manual.
 
     Theme-rewrite LLM queue stays manual-only; Trends rebuild is shared so
-    editors always see a fresh list while auto dispatch keeps writing drafts.
+    editors always see a continuous list while auto dispatch keeps writing drafts.
     """
     from common.active_topics_rebuild import run_active_topics_rebuild
     from common.dispatch_mode import get_dispatch_mode
@@ -247,12 +247,12 @@ def build_scheduler() -> BackgroundScheduler:
         hours=1,
         id="theunum_categories_sync",
     )
-    # Актуальная тема: once at top of each hour 08–17 Europe/Minsk (auto + manual).
+    # Актуальная тема: every hour 24/7 Europe/Minsk (auto + manual) so the
+    # Trends list stays continuous outside business hours too.
     scheduler.add_job(
         _run_active_topics_tick,
         "cron",
         minute=0,
-        hour="8-17",
         timezone="Europe/Minsk",
         id="active_topics_hourly",
         max_instances=1,
