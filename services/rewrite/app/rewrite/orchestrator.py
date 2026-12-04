@@ -39,9 +39,9 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-# Quality / JSON repair may get one editor pass. Body-length fails fail-fast
-# (no length-editor loop) — editor retries or skips from the theme queue.
-MAX_ATTEMPTS = 2
+# One LLM rewrite pass only. Short body / validation / quality fail → surface to
+# the theme Queue for manual regenerate or skip (no auto length/fact editor).
+MAX_ATTEMPTS = 1
 QUALITY_REQUIRED_FACT_LIMIT = 12
 QUALITY_REQUIRED_NUMBER_LIMIT = 3
 
@@ -155,15 +155,6 @@ def _body_length_profile(
         )
     return BodyLengthProfile(
         source_chars, BODY_TARGET_MIN, BODY_SOFT_MAX_CHARS, hard_min
-    )
-
-
-def _is_body_length_error(exc: ValidationError) -> bool:
-    """Whether the previous structured answer can be safely length-edited."""
-    return any(
-        "must be at least" in (message := str(error.get("msg", "")))
-        and ("body_en" in message or "body_ru" in message)
-        for error in exc.errors()
     )
 
 
@@ -343,39 +334,27 @@ def rewrite_cluster(
         get_setting(db, CRITICAL_FACTS_BLOCK_KEY, CRITICAL_FACTS_BLOCK_DEFAULT)
     )
     last_error: Exception | None = None
-    retry_note = ""
-    previous_draft_json = ""
+    attempts_used = 0
     provider_keys = settings.llm_provider_keys(db)
-    fact_editor_active = False
-    active_bodies = " и ".join(
-        name
-        for name, code in (("body_en", "en"), ("body_ru", "ru"))
-        if locale_enabled(locales, code)
-    )
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempts_used = attempt
         try:
-            editor_preferred_alias = (
-                "anthropic"
-                if fact_editor_active and provider_keys.get("anthropic")
-                else prefer_key_alias
-            )
             content, key_alias, model, token_usage = call_with_rotation(
                 db,
                 api_keys=provider_keys,
                 system_prompt=system_prompt,
-                user_prompt=user_prompt + retry_note,
+                user_prompt=user_prompt,
                 anthropic_model=settings.anthropic_model,
                 openai_model=settings.openai_model,
                 qwen_model=settings.qwen_model,
                 qwen_base_url=settings.qwen_base_url,
-                prefer_key_alias=editor_preferred_alias,
+                prefer_key_alias=prefer_key_alias,
                 advance=False,
                 force_provider=force_provider,
                 force_model=force_model,
                 reasoning_effort=reasoning_effort,
             )
             data = fill_inactive_locale_fields(extract_json(content), locales)
-            previous_draft_json = json.dumps(data, ensure_ascii=False)
             result = RewriteResultSchema.model_validate(
                 data,
                 context={"locales": locales, "body_min_chars": profile.hard_min},
@@ -455,48 +434,15 @@ def rewrite_cluster(
             raise
         except ValidationError as exc:
             logger.warning(
-                "rewrite attempt %d/%d validation failed: %s",
-                attempt,
-                MAX_ATTEMPTS,
+                "rewrite one-shot validation failed: %s",
                 exc,
             )
             last_error = exc
-            # Short body: do not burn LLM on length-editor retries. Surface once
-            # to the theme/auto queue for manual regenerate or skip.
-            if _is_body_length_error(exc):
-                break
-            fact_editor_active = False
-            retry_note = (
-                f"\n\nПРЕДЫДУЩИЙ ОТВЕТ ОТКЛОНЁН: {str(exc)[:400]}. "
-                f"{active_bodies}: hard-min {profile.hard_min} "
-                f"(цель {profile.target_min}–{profile.target_max}; "
-                f"свыше {BODY_SOFT_MAX_CHARS} допустимо), ровно 3 абзаца "
-                f"через \\n\\n. Активные языки: {', '.join(locales)}. "
-                f"НЕ выдумывай цифры/%/суммы/даты и НЕ меняй сюжет."
-            )
+            break
         except (ValueError, KeyError) as exc:
-            logger.warning(
-                "rewrite attempt %d/%d failed: %s",
-                attempt,
-                MAX_ATTEMPTS,
-                exc,
-            )
+            logger.warning("rewrite one-shot failed: %s", exc)
             last_error = exc
-            if previous_draft_json:
-                fact_editor_active = True
-                retry_note = (
-                    f"\n\nРЕДАКТОРСКИЙ ПРОХОД ПО ФАКТАМ. Замечания проверки: {str(exc)[:1200]}. "
-                    "Ниже предыдущий JSON-черновик. Верни полный JSON в той же схеме, "
-                    "исправь только перечисленные нарушения по исходным материалам и сохрани "
-                    "остальной подтвержденный смысл. Не добавляй неподтвержденных фактов, "
-                    "цифр, дат, имён или источников.\n\n"
-                    f"ПРЕДЫДУЩИЙ_JSON:\n{previous_draft_json}"
-                )
-            else:
-                fact_editor_active = False
-                retry_note = (
-                    f"\n\nПРЕДЫДУЩИЙ ОТВЕТ ОТКЛОНЁН ПРОВЕРКОЙ: {str(exc)[:1200]}. "
-                    "Исправь только перечисленные нарушения, сверяясь с оригиналами. "
-                    "Не добавляй новых фактов, цифр, дат, имён или источников."
-                )
-    raise RuntimeError(f"RewriteCluster failed after {MAX_ATTEMPTS} attempts: {last_error}")
+            break
+    raise RuntimeError(
+        f"RewriteCluster failed after {attempts_used} attempts: {last_error}"
+    )
