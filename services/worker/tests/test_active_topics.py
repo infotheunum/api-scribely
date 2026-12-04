@@ -79,7 +79,7 @@ def test_build_active_topics_counts_materials_and_sources(clean_db, monkeypatch)
 
     built_at, window, listed = list_active_topics(clean_db)
     assert built_at is not None
-    assert window == 1
+    assert window == 3
     assert listed
 
 
@@ -255,9 +255,9 @@ def test_fresher_story_ranks_above_stale_volume(clean_db, monkeypatch):
     from db.models import RawItem
     from sqlalchemy import select
 
-    # Both inside the 1h lookback; older-in-hour should rank below freshest.
+    # Both inside the 3h lookback; older-in-window should rank below freshest.
     for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("old-%"))):
-        item.fetched_at = moment - timedelta(minutes=50)
+        item.fetched_at = moment - timedelta(hours=2, minutes=30)
     for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("new-%"))):
         item.fetched_at = moment - timedelta(minutes=5)
     clean_db.commit()
@@ -373,9 +373,15 @@ def test_claim_picks_same_story_sibling_with_different_clusters(clean_db):
         clean_db.flush()
         claim_active_topic(clean_db, second)
 
+    # Put the twin back to PICKED (as claim-on-enqueue would) before rebuild.
+    second.status = ActiveTopicSnapshotStatus.PICKED
+    clean_db.flush()
+
     rebuilt = build_active_topic_snapshots(clean_db)
     clean_db.commit()
     assert rebuilt == []
+    _, _, listed_after = list_active_topics(clean_db)
+    assert listed_after == []
 
 
 def test_restore_after_failed_job_returns_topic_to_list(clean_db):
@@ -457,3 +463,83 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
 
     with pytest.raises(ValueError, match="active_topic_already_picked"):
         enqueue_theme_rewrite(clean_db, active_topic_id=topic.id)
+
+
+def test_empty_rebuild_carries_previous_active(clean_db, monkeypatch):
+    """Quiet lookback must re-emit previous ACTIVE cards instead of wiping Trends."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    sources = _add_sources(clean_db, prefix="keep")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="keep", emb=emb)
+
+    first = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert len(first) >= 1
+    titles = {row.title for row in first}
+    first_ids = {row.id for row in first}
+
+    # Age clusters out of the 3h window so the next rebuild finds nothing fresh.
+    moment = datetime.now(UTC)
+    for cluster in clean_db.scalars(select(NewsCluster)):
+        cluster.created_at = moment - timedelta(hours=5)
+    for item in clean_db.scalars(select(RawItem)):
+        item.fetched_at = moment - timedelta(hours=5)
+    clean_db.commit()
+
+    second = build_active_topic_snapshots(clean_db, now=moment)
+    clean_db.commit()
+    assert {row.title for row in second} == titles
+    assert all(row.id not in first_ids for row in second)
+    assert all(row.status == ActiveTopicSnapshotStatus.ACTIVE for row in second)
+    _, _, listed = list_active_topics(clean_db)
+    assert {row.title for row in listed} == titles
+
+
+def test_thin_rebuild_carries_previous_until_floor(clean_db, monkeypatch):
+    """When lookback yields few stories, previous ACTIVE pad the list."""
+    from datetime import UTC, datetime, timedelta
+
+    from common.active_topics import LIST_FLOOR_KEY
+    from db.app_settings import set_setting
+    from sqlalchemy import select
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    set_setting(clean_db, LIST_FLOOR_KEY, 2, description="test floor")
+    clean_db.commit()
+
+    sources_a = _add_sources(clean_db, prefix="ca")
+    sources_b = _add_sources(clean_db, prefix="cb")
+    emb_a = [1.0] + [0.0] * 15
+    emb_b = [0.0, 1.0] + [0.0] * 14
+    _add_clusters(clean_db, sources=sources_a, prefix="ca", emb=emb_a)
+    _add_clusters(clean_db, sources=sources_b, prefix="cb", emb=emb_b)
+
+    first = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert len(first) == 2
+    titles_first = {row.title for row in first}
+
+    # Drop story B out of window; keep A fresh → rebuild should carry B.
+    moment = datetime.now(UTC)
+    for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("cb-%"))):
+        item.fetched_at = moment - timedelta(hours=5)
+    for cluster in clean_db.scalars(select(NewsCluster).where(NewsCluster.trace_id.like("cb-%"))):
+        cluster.created_at = moment - timedelta(hours=5)
+    clean_db.commit()
+
+    rebuilt = build_active_topic_snapshots(clean_db, now=moment)
+    clean_db.commit()
+    assert len(rebuilt) == 2
+    assert {row.title for row in rebuilt} == titles_first
+    # Fresh rebuild always mints new snapshot ids when it writes.
+    assert all(row.id not in {r.id for r in first} for row in rebuilt)
