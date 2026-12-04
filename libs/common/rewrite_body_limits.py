@@ -29,6 +29,8 @@ SPARSE_SOURCE_CHARS = 1000
 SPARSE_BODY_MIN_CHARS = 500
 SPARSE_TARGET_MIN = 500
 SPARSE_TARGET_MAX = 900
+# Theme multi-source cards: half of sparse band so short wires still clear.
+THEME_MIN_SOURCE_CHARS = max(500, SPARSE_SOURCE_CHARS // 2)
 
 # Below this (article body only, not title wrapper): refuse rewrite.
 # Empty CoinDesk “live updates” RSS was hitting hard-min 500 → ~600 chars of water.
