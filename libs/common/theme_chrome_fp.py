@@ -16,18 +16,15 @@ logger = logging.getLogger(__name__)
 DISMISS_REASON = "dismissed: chrome_sponsor_false_positive"
 SUPERSEDED_BY_RETRY = "superseded_by_retry"
 
-# LLM / probe wording from nav chrome and over-broad text markers (Dec 2026).
+# LLM / probe wording from *site chrome* only (AJ/TC nav). Real article
+# «Sponsored» badges must stay FAILED so Trends does not re-offer them.
 _CHROME_FP_ERROR = re.compile(
     r"(?is)(?:"
-    r"^Sponsored$|"  # bare marker match from sidebar leak
     r"page is labeled:\s*[«\"']?Partner Content|"
     r"TechCrunch page is labeled|"
     r"Al Jazeera\s+(?:помечено|source is marked)|"
-    r"помечено как\s*[«\"']Sponsored|"
-    r"marked as\s*[«\"']Sponsored|"
-    r"is marked\s*[«\"']Sponsored|"
-    r"Material is marked as\s*[«\"']Sponsored|"
-    r"sponsored/partner source marker\s*[«\"'](?:Sponsored|Partner Content|in partnership with)"
+    r"Al Jazeera\s+помечено как\s*[«\"']Sponsored|"
+    r"sponsored/partner source marker\s*[«\"'](?:Partner Content|in partnership with)"
     r")"
 )
 

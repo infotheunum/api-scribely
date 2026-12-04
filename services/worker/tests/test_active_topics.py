@@ -465,6 +465,30 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
         enqueue_theme_rewrite(clean_db, active_topic_id=topic.id)
 
 
+def test_sponsored_materials_never_become_trends(clean_db, monkeypatch):
+    """Sponsored / partner articles must not appear as Trends cards."""
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    sources = _add_sources(clean_db, prefix="ads")
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="ads", emb=emb)
+    from sqlalchemy import select
+
+    for item in clean_db.scalars(select(RawItem)):
+        item.body = (
+            "[COMPLIANCE: sponsored_or_partner — «Sponsored»]\n\n" + (item.body or "")
+        )
+    clean_db.commit()
+
+    rows = build_active_topic_snapshots(clean_db)
+    clean_db.commit()
+    assert rows == []
+    _, _, listed = list_active_topics(clean_db)
+    assert listed == []
+
+
 def test_empty_rebuild_carries_previous_active(clean_db, monkeypatch):
     """Quiet lookback must re-emit previous ACTIVE cards instead of wiping Trends."""
     from datetime import UTC, datetime, timedelta
