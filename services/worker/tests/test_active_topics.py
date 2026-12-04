@@ -79,7 +79,7 @@ def test_build_active_topics_counts_materials_and_sources(clean_db, monkeypatch)
 
     built_at, window, listed = list_active_topics(clean_db)
     assert built_at is not None
-    assert window == 6
+    assert window == 1
     assert listed
 
 
@@ -255,10 +255,11 @@ def test_fresher_story_ranks_above_stale_volume(clean_db, monkeypatch):
     from db.models import RawItem
     from sqlalchemy import select
 
+    # Both inside the 1h lookback; older-in-hour should rank below freshest.
     for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("old-%"))):
-        item.fetched_at = moment - timedelta(hours=2, minutes=30)
+        item.fetched_at = moment - timedelta(minutes=50)
     for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("new-%"))):
-        item.fetched_at = moment - timedelta(minutes=10)
+        item.fetched_at = moment - timedelta(minutes=5)
     clean_db.commit()
 
     rows = build_active_topic_snapshots(clean_db, now=moment)

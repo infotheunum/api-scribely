@@ -30,7 +30,8 @@ MERGE_THRESHOLD_KEY = "dispatch.active_topics_merge_threshold"
 # Keep picked topics out of rebuild for this many hours (covers double-gen).
 PICK_RETENTION_HOURS_KEY = "dispatch.active_topics_pick_retention_hours"
 
-DEFAULT_WINDOW_HOURS = 6
+# Align with hourly Trends cron: each rebuild shows themes from the last hour.
+DEFAULT_WINDOW_HOURS = 1
 DEFAULT_MIN_MATERIALS = 3
 DEFAULT_MIN_SOURCES = 2
 DEFAULT_MERGE_THRESHOLD = 0.78
