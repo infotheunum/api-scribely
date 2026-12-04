@@ -75,6 +75,9 @@ def theme_rewrite_payload(job: Any, *, db: Any | None = None) -> dict[str, Any]:
     error = theme_editor_error_message(raw_error) if failed and raw_error else raw_error
     preview = getattr(job, "result_preview", None) if failed else None
     attempt = theme_generation_attempt(job, db)
+    from common.theme_accept import theme_job_can_accept
+
+    can_accept = theme_job_can_accept(job) if failed else False
     return {
         "job_id": str(job.id),
         "status": status_s,
@@ -87,6 +90,7 @@ def theme_rewrite_payload(job: Any, *, db: Any | None = None) -> dict[str, Any]:
         "reason_code": resolve_theme_job_reason(raw_error) if failed else None,
         "can_retry": failed,
         "can_skip": failed,
+        "can_accept": can_accept,
         "result_preview": preview if isinstance(preview, dict) else None,
         "has_result_preview": bool(isinstance(preview, dict) and preview),
         "generation_attempt": attempt,

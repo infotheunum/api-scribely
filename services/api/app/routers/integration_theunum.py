@@ -1296,6 +1296,7 @@ def integration_list_theme_rewrite(
         resolve_theme_job_reason,
         theme_editor_error_message,
     )
+    from common.theme_accept import theme_job_can_accept
     from common.theunum_theme_webhook import theme_generation_attempt
 
     topic_ids = {row.active_topic_id for row in rows if row.active_topic_id}
@@ -1341,6 +1342,7 @@ def integration_list_theme_rewrite(
                     ),
                     "can_retry": row.status == ThemeRewriteJobStatus.FAILED,
                     "can_skip": row.status == ThemeRewriteJobStatus.FAILED,
+                    "can_accept": theme_job_can_accept(row),
                     "has_result_preview": bool(
                         row.status == ThemeRewriteJobStatus.FAILED and row.result_preview
                     ),
@@ -1352,6 +1354,76 @@ def integration_list_theme_rewrite(
             )
             for row in rows
         ]
+    )
+
+
+@router.post(
+    "/pipeline/theme-rewrite/accept",
+    response_model=ThemeRewriteOut,
+)
+def integration_accept_theme_rewrite(
+    body: ThemeRewriteSkipIn,
+    db: Session = Depends(get_db),
+) -> ThemeRewriteOut:
+    """Promote failed result_preview into a Draft — topic stays PICKED."""
+    from common.dispatch_mode import is_manual_dispatch
+    from common.theme_accept import accept_failed_theme_preview
+    from common.theunum_draft_webhook import notify_draft_ready
+    from common.theunum_theme_webhook import notify_theme_rewrite, theme_generation_attempt
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import Draft, ThemeRewriteJob
+
+    if not is_manual_dispatch(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="mode_is_auto")
+    job: ThemeRewriteJob | None = None
+    if body.job_id is not None:
+        job = db.get(ThemeRewriteJob, body.job_id)
+    elif body.active_topic_id is not None:
+        job = db.scalar(
+            select(ThemeRewriteJob)
+            .where(
+                ThemeRewriteJob.active_topic_id == body.active_topic_id,
+                ThemeRewriteJob.status == ThemeRewriteJobStatus.FAILED,
+            )
+            .order_by(ThemeRewriteJob.queued_at.desc())
+            .limit(1)
+        )
+    else:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="job_id_or_active_topic_id_required",
+        )
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="theme_job_not_found")
+    try:
+        accept_failed_theme_preview(db, job)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    db.commit()
+    db.refresh(job)
+    draft = db.get(Draft, job.draft_id) if job.draft_id else None
+    notify_theme_rewrite(job, db=db)
+    if draft is not None:
+        notify_draft_ready(draft)
+    preview = job.result_preview if isinstance(job.result_preview, dict) else None
+    return ThemeRewriteOut(
+        job_id=str(job.id),
+        status=job.status,
+        title=job.title or "",
+        draft_id=str(job.draft_id) if job.draft_id else None,
+        error=job.error,
+        llm_model=job.llm_model,
+        reasoning_effort=job.reasoning_effort,
+        result_preview=None,
+        meta={
+            "active_topic_id": str(job.active_topic_id) if job.active_topic_id else None,
+            "can_retry": False,
+            "can_skip": False,
+            "can_accept": False,
+            "has_result_preview": bool(preview),
+            "accepted_from_preview": True,
+            "generation_attempt": theme_generation_attempt(job, db),
+        },
     )
 
 
