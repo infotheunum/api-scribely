@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 DISMISS_REASON = "dismissed: chrome_sponsor_false_positive"
+DISMISS_SPONSORED_REASON = "dismissed: sponsored_or_partner"
+DISMISS_THIN_REASON = "dismissed: theme_too_thin"
 SUPERSEDED_BY_RETRY = "superseded_by_retry"
 
 # LLM / probe wording from *site chrome* only (AJ/TC nav). Real article
@@ -28,14 +30,37 @@ _CHROME_FP_ERROR = re.compile(
     r")"
 )
 
+# Real enrich / compliance exclusions — hide from Queue, keep topic PICKED.
+_SPONSORED_EXCLUSION = re.compile(
+    r"(?is)(?:"
+    r"\bsponsored\b|"
+    r"promotional_or_partner|"
+    r"COMPLIANCE:\s*sponsored_or_partner|"
+    r"partner(?:'s)?\s+content|"
+    r"excluded_by_enrich_flags|"
+    r"спонсорск|"
+    r"рекламн\w*\s+материал"
+    r")"
+)
+
 _THIN_ERROR = re.compile(r"^theme_sources_too_thin:(\d+)<(\d+)\s*$")
 _GRPC_UNAVAILABLE = re.compile(r"(?is)^grpc:.*UNAVAILABLE")
+_INTEGRITY_RETRY = re.compile(
+    r"(?is)(?:UniqueViolation|IntegrityError|uq_raw_item_source_external_id)"
+)
 
 
 def is_chrome_sponsor_false_positive_error(error: str | None) -> bool:
     if not error:
         return False
     return _CHROME_FP_ERROR.search(error) is not None
+
+
+def is_sponsored_exclusion_error(error: str | None) -> bool:
+    """True for real sponsored/partner exclusions (not AJ/TC chrome FP)."""
+    if not error or is_chrome_sponsor_false_positive_error(error):
+        return False
+    return _SPONSORED_EXCLUSION.search(error) is not None
 
 
 def is_dismissed_theme_job_error(error: str | None) -> bool:
@@ -123,10 +148,88 @@ def dismiss_chrome_sponsor_false_positive_jobs(
     return dismissed
 
 
+def dismiss_sponsored_theme_failures(
+    db: Session, *, lookback_hours: int = 48
+) -> list[ThemeRewriteJob]:
+    """Hide real sponsored exclusions from Queue; keep topics PICKED (not Trends)."""
+    since = datetime.now(UTC) - timedelta(hours=max(1, lookback_hours))
+    rows = list(
+        db.scalars(
+            select(ThemeRewriteJob).where(
+                ThemeRewriteJob.status == ThemeRewriteJobStatus.FAILED,
+                ThemeRewriteJob.queued_at >= since,
+            )
+        )
+    )
+    dismissed: list[ThemeRewriteJob] = []
+    for job in rows:
+        if not is_sponsored_exclusion_error(job.error):
+            continue
+        job.status = ThemeRewriteJobStatus.CANCELLED
+        job.error = DISMISS_SPONSORED_REASON
+        job.finished_at = datetime.now(UTC)
+        dismissed.append(job)
+        # Intentionally do NOT restore — sponsored must not reappear in Trends.
+    if dismissed:
+        db.flush()
+        logger.info("dismissed sponsored theme_jobs=%s", len(dismissed))
+    return dismissed
+
+
+def dismiss_irreversible_thin_theme_failures(
+    db: Session, *, min_source_chars: int, lookback_hours: int = 48
+) -> list[ThemeRewriteJob]:
+    """Hide thin failures that cannot pass the current min without new sources."""
+    since = datetime.now(UTC) - timedelta(hours=max(1, lookback_hours))
+    floor = max(1, int(min_source_chars))
+    rows = list(
+        db.scalars(
+            select(ThemeRewriteJob).where(
+                ThemeRewriteJob.status == ThemeRewriteJobStatus.FAILED,
+                ThemeRewriteJob.queued_at >= since,
+            )
+        )
+    )
+    dismissed: list[ThemeRewriteJob] = []
+    for job in rows:
+        thin = _THIN_ERROR.match((job.error or "").strip())
+        if not thin or int(thin.group(1)) >= floor:
+            continue
+        job.status = ThemeRewriteJobStatus.CANCELLED
+        job.error = DISMISS_THIN_REASON
+        job.finished_at = datetime.now(UTC)
+        dismissed.append(job)
+        # Keep PICKED — nothing useful to regenerate without more source text.
+    if dismissed:
+        db.flush()
+        logger.info("dismissed thin theme_jobs=%s floor=%s", len(dismissed), floor)
+    return dismissed
+
+
+def sweep_theme_queue_noise(
+    db: Session, *, min_source_chars: int, lookback_hours: int = 48
+) -> dict[str, int]:
+    """Chrome-FP restore + hide sponsored/thin + requeue recoverable failures."""
+    chrome = dismiss_chrome_sponsor_false_positive_jobs(db, lookback_hours=lookback_hours)
+    sponsored = dismiss_sponsored_theme_failures(db, lookback_hours=lookback_hours)
+    thin = dismiss_irreversible_thin_theme_failures(
+        db, min_source_chars=min_source_chars, lookback_hours=lookback_hours
+    )
+    requeued = requeue_recoverable_theme_failures(
+        db, min_source_chars=min_source_chars, lookback_hours=lookback_hours
+    )
+    return {
+        "chrome_fp": len(chrome),
+        "sponsored": len(sponsored),
+        "thin": len(thin),
+        "requeued": len(requeued),
+    }
+
+
 def requeue_recoverable_theme_failures(
     db: Session, *, min_source_chars: int, lookback_hours: int = 48
 ) -> list[ThemeRewriteJob]:
-    """Re-queue FAILED jobs that should pass after deploy (thin threshold / gRPC blip)."""
+    """Re-queue FAILED jobs that should pass after deploy (thin≥min / gRPC / UniqueViolation)."""
     since = datetime.now(UTC) - timedelta(hours=max(1, lookback_hours))
     rows = list(
         db.scalars(
@@ -144,6 +247,8 @@ def requeue_recoverable_theme_failures(
         if thin and int(thin.group(1)) >= min_source_chars:
             recover = True
         elif _GRPC_UNAVAILABLE.search(err):
+            recover = True
+        elif _INTEGRITY_RETRY.search(err):
             recover = True
         if not recover:
             continue
