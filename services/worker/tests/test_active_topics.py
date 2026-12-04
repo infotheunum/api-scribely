@@ -465,6 +465,45 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
         enqueue_theme_rewrite(clean_db, active_topic_id=topic.id)
 
 
+def test_list_backfills_german_title_to_russian(clean_db, monkeypatch):
+    """Latin (DE/EN) ACTIVE titles must become RU on list, not wait for rebuild."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from db.models import ActiveTopicSnapshot
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: "DAX снижается на открытии — данные по занятости в США",
+    )
+    row = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=3,
+        title="Dax aktuell: Dax verliert zu Handelsbeginn – US-Jobdaten im Fokus",
+        score=10.0,
+        material_count=3,
+        source_count=3,
+        headlines=["Dax aktuell: Dax verliert zu Handelsbeginn – US-Jobdaten im Fokus"],
+        member_refs=[
+            {
+                "raw_item_id": str(uuid.uuid4()),
+                "url": "https://example.com/dax",
+                "title": "Dax aktuell",
+            }
+        ],
+        status=ActiveTopicSnapshotStatus.ACTIVE,
+    )
+    clean_db.add(row)
+    clean_db.commit()
+
+    _, _, listed = list_active_topics(clean_db)
+    clean_db.commit()
+    assert len(listed) == 1
+    assert listed[0].title.startswith("DAX снижается")
+    clean_db.refresh(row)
+    assert row.title.startswith("DAX снижается")
+
+
 def test_sponsored_materials_never_become_trends(clean_db, monkeypatch):
     """Sponsored / partner articles must not appear as Trends cards."""
     monkeypatch.setattr(

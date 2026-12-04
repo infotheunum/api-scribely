@@ -220,14 +220,38 @@ def _recency_rank_boost(newest: datetime | None, *, moment: datetime, window_hou
     return freshness * _RECENCY_RANK_WEIGHT
 
 
+def _lang_title_rank(language: str | None) -> int:
+    """Prefer RU, then EN, then everything else as translate input."""
+    lang = (language or "").strip().lower()
+    if lang.startswith("ru"):
+        return 3
+    if lang.startswith("en"):
+        return 2
+    return 1
+
+
+_CYR_ANY = re.compile(r"[А-Яа-яЁё]")
+
+
+def _title_needs_ru(title: str) -> bool:
+    """True for pure Latin (EN/DE/…) headlines that still need a RU card title."""
+    raw = (title or "").strip()
+    if not raw:
+        return False
+    if _CYR_ANY.search(raw):
+        return False
+    return bool(re.search(r"[A-Za-zÄÖÜäöüß]", raw))
+
+
 def _best_title(items: list[RawItem]) -> str:
     from common.topic_title_ru import is_predominantly_russian
 
     ranked = sorted(
         items,
         key=lambda i: (
-            # Prefer an already-Russian headline when sources are mixed EN/RU.
+            # Prefer an already-Russian headline when sources are mixed.
             1 if is_predominantly_russian(i.title or "") else 0,
+            _lang_title_rank(i.language),
             1 if i.is_full_text else 0,
             len(i.body or ""),
             -(i.source.tier if i.source else 99),
@@ -756,22 +780,38 @@ def build_active_topic_snapshots(
         if any(stories_overlap(keys, other) for other in drafted_keys):
             continue
         clone = _clone_active_snapshot(old, moment=moment, window_hours=window_hours)
+        # Pure Latin DE/EN only — do not re-wrap titles that already have Cyrillic.
+        if _title_needs_ru(clone.title or ""):
+            fixed = ensure_ru_topic_title(clone.title or "")
+            if fixed != clone.title:
+                clone.title = fixed
+                translated += 1
         drafted.append(clone)
         drafted_keys.append(keys)
         carried += 1
 
     if not drafted:
-        # Thin/empty lookback — keep the current editor list intact.
+        # Thin/empty lookback — keep the current editor list, but still fix RU titles.
+        kept = list(previous_active)
+        for row in kept:
+            if not _title_needs_ru(row.title or ""):
+                continue
+            fixed = ensure_ru_topic_title(row.title or "")
+            if fixed != row.title:
+                row.title = fixed
+                translated += 1
         logger.info(
             "active_topics empty_rebuild_kept_previous previous=%s window_h=%s "
-            "clusters_scanned=%s skipped_picked=%s skipped_stale=%s",
-            len(previous_active),
+            "clusters_scanned=%s skipped_picked=%s skipped_stale=%s "
+            "title_translated=%s",
+            len(kept),
             window_hours,
             len(clusters),
             skipped_picked,
             skipped_stale,
+            translated,
         )
-        return list(previous_active)
+        return kept
 
     # Only unpicked cards roll forward; PICKED stay hidden until retention expires.
     db.execute(
@@ -829,10 +869,13 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
         rows[0].window_hours or DEFAULT_WINDOW_HOURS,
         int(get_setting(db, PICK_RETENTION_HOURS_KEY, DEFAULT_PICK_RETENTION_HOURS)),
     )
+    from common.topic_title_ru import ensure_ru_topic_title, is_predominantly_russian
+
     claimed = _claimed_story_key_sets(db, since=datetime.now(UTC) - timedelta(hours=pick_retention))
     visible: list[ActiveTopicSnapshot] = []
     hid = 0
     hid_sponsored = 0
+    title_fixed = 0
     for row in rows:
         if _snapshot_looks_sponsored(db, row):
             row.status = ActiveTopicSnapshotStatus.SUPERSEDED
@@ -843,13 +886,20 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
             row.status = ActiveTopicSnapshotStatus.PICKED
             hid += 1
             continue
+        # Backfill RU for pure Latin DE/EN cards left after a missed translate.
+        if _title_needs_ru(row.title or ""):
+            fixed = ensure_ru_topic_title(row.title or "")
+            if fixed != (row.title or "") and is_predominantly_russian(fixed):
+                row.title = fixed
+                title_fixed += 1
         visible.append(row)
-    if hid or hid_sponsored:
+    if hid or hid_sponsored or title_fixed:
         db.flush()
         logger.info(
-            "active_topics list hid_claimed=%s hid_sponsored=%s remaining=%s",
+            "active_topics list hid_claimed=%s hid_sponsored=%s title_fixed=%s remaining=%s",
             hid,
             hid_sponsored,
+            title_fixed,
             len(visible),
         )
     return rows[0].built_at, rows[0].window_hours, visible
