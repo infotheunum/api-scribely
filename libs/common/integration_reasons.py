@@ -83,15 +83,82 @@ _BODY_LEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Keep the concrete pydantic / schema reason under the Russian Queue banner.
+_VALIDATION_DETAIL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"must not contain CJK|CJK characters", re.I),
+        "в русском тексте иероглифы/CJK",
+    ),
+    (
+        re.compile(r"only « » quotation|quotation marks", re.I),
+        "кавычки не « »",
+    ),
+    (
+        re.compile(
+            r"(title_ru|title_en)\s+must be at least\s+(\d+)",
+            re.I,
+        ),
+        "слишком короткий заголовок",
+    ),
+    (
+        re.compile(r"quality gate failed:\s*(.+)", re.I),
+        "quality gate",
+    ),
+    (
+        re.compile(
+            r"(body_ru|body_en)\s+must be at least\s+(\d+)\s+chars\s+\(got\s+(\d+)\)",
+            re.I,
+        ),
+        "короткий body",
+    ),
+)
+
+
+def _validation_detail_ru(message: str) -> str:
+    """Short RU hint extracted from pydantic / gate text for the Queue."""
+    text = message or ""
+    lower = text.lower()
+    for pattern, label in _VALIDATION_DETAIL_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        if label == "короткий body":
+            return f"{match.group(1)}: {match.group(3)} < {match.group(2)}"
+        if label == "слишком короткий заголовок":
+            return f"{match.group(1)} < {match.group(2)} символов"
+        if label == "quality gate":
+            issues = (match.group(1) or "").strip()
+            return f"quality gate: {issues[:160]}" if issues else label
+        return label
+    # Pydantic often ends with "Value error, …"
+    ve = re.search(r"Value error,\s*(.+?)(?:\s+\[type=|$)", text, re.I | re.S)
+    if ve:
+        return ve.group(1).strip()[:160]
+    if "validation error" in lower:
+        # Last non-empty line is usually the field error.
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for ln in reversed(lines):
+            if ln.lower().startswith(("for further", "errors", "input")):
+                continue
+            if "[reason=" in ln or ln.startswith("grpc:"):
+                continue
+            if len(ln) > 12:
+                return ln[:160]
+    return ""
+
 
 def theme_editor_error_message(message: str, *, reason_code: str | None = None) -> str:
     """Human copy for Unum Queue under a failed theme card.
 
     Idempotent: already-human Russian hints are returned unchanged so list/webhook
-    can safely re-run this on stored job.error.
+    can safely re-run this on stored job.error — except when the banner is the
+    old opaque validation line and the raw message still has a concrete detail.
     """
     text = (message or "").strip()
-    if text.startswith("Короткий текст") or text.startswith("Черновик не прошёл"):
+    if text.startswith("Короткий текст"):
+        return text[:500]
+    # Opaque banner without parentheses → try to recover detail from raw tail.
+    if text.startswith("Черновик не прошёл валидацию") and "(" in text:
         return text[:500]
     code = reason_code or resolve_integration_error_code(text)
     if code == REASON_REWRITE_BODY_TOO_SHORT or is_body_too_short_message(text):
@@ -110,7 +177,15 @@ def theme_editor_error_message(message: str, *, reason_code: str | None = None) 
             f"Короткий текст{detail} — черновик не принят. "
             "Перегенерируйте вручную или пропустите тему."
         )
-    if code == REASON_REWRITE_VALIDATION_FAILED:
+    if code == REASON_REWRITE_VALIDATION_FAILED or text.startswith(
+        "Черновик не прошёл валидацию"
+    ):
+        detail = _validation_detail_ru(text)
+        if detail:
+            return (
+                f"Черновик не прошёл валидацию ({detail}). "
+                "Перегенерируйте вручную или пропустите тему."
+            )[:500]
         return (
             "Черновик не прошёл валидацию. "
             "Перегенерируйте вручную или пропустите тему."
@@ -118,6 +193,13 @@ def theme_editor_error_message(message: str, *, reason_code: str | None = None) 
     _, rest = parse_integration_error_detail(text)
     # Never leak raw gRPC dumps into the editor Queue.
     if rest.startswith("grpc:") or "StatusCode." in rest:
+        # Still try to surface a nested validation detail if present.
+        detail = _validation_detail_ru(rest)
+        if detail:
+            return (
+                f"Ошибка генерации ({detail}). "
+                "Перегенерируйте вручную или пропустите тему."
+            )[:500]
         return "Ошибка генерации. Перегенерируйте вручную или пропустите тему."
     return (rest or text or "Ошибка генерации.")[:500]
 
