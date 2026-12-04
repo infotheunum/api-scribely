@@ -451,6 +451,9 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 cluster = _materialize_cluster_for_job(db, job, topic)
                 job.cluster_id = cluster.id
                 job.trace_id = cluster.trace_id
+                # Commit before enrich/rewrite so a later gRPC abort + rollback
+                # does not wipe cluster_id (accept-from-preview needs it).
+                db.commit()
                 set_trace_id(cluster.trace_id)
                 sources = _build_source_refs(cluster)
                 enrich_kwargs: dict = {
