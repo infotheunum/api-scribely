@@ -738,7 +738,19 @@ class ThemeRewriteOut(BaseModel):
     error: str | None = None
     llm_model: str | None = None
     reasoning_effort: str | None = None
+    result_preview: dict | None = None
     meta: dict = Field(default_factory=dict)
+
+
+class ThemeRewriteSkipIn(BaseModel):
+    job_id: uuid.UUID | None = None
+    active_topic_id: uuid.UUID | None = None
+
+
+class ThemeRewriteSkipOut(BaseModel):
+    job_id: str
+    status: str
+    error: str | None = None
 
 
 class ThemeRewriteListOut(BaseModel):
@@ -1299,6 +1311,11 @@ def integration_list_theme_rewrite(
                 ),
                 llm_model=row.llm_model,
                 reasoning_effort=row.reasoning_effort,
+                result_preview=(
+                    row.result_preview
+                    if row.status == ThemeRewriteJobStatus.FAILED and row.result_preview
+                    else None
+                ),
                 meta={
                     **list_meta,
                     "active_topic_id": str(row.active_topic_id),
@@ -1311,11 +1328,60 @@ def integration_list_theme_rewrite(
                     ),
                     "can_retry": row.status == ThemeRewriteJobStatus.FAILED,
                     "can_skip": row.status == ThemeRewriteJobStatus.FAILED,
+                    "has_result_preview": bool(
+                        row.status == ThemeRewriteJobStatus.FAILED and row.result_preview
+                    ),
                 },
             )
             for row in rows
         ]
     )
+
+
+@router.post(
+    "/pipeline/theme-rewrite/skip",
+    response_model=ThemeRewriteSkipOut,
+)
+def integration_skip_theme_rewrite(
+    body: ThemeRewriteSkipIn,
+    db: Session = Depends(get_db),
+) -> ThemeRewriteSkipOut:
+    """Hide a failed Queue card (editor skip) — topic stays PICKED, not in Trends."""
+    from common.dispatch_mode import is_manual_dispatch
+    from common.theme_chrome_fp import skip_failed_theme_job
+    from common.theunum_theme_webhook import notify_theme_rewrite
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import ThemeRewriteJob
+
+    if not is_manual_dispatch(db):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="mode_is_auto")
+    job: ThemeRewriteJob | None = None
+    if body.job_id is not None:
+        job = db.get(ThemeRewriteJob, body.job_id)
+    elif body.active_topic_id is not None:
+        job = db.scalar(
+            select(ThemeRewriteJob)
+            .where(
+                ThemeRewriteJob.active_topic_id == body.active_topic_id,
+                ThemeRewriteJob.status == ThemeRewriteJobStatus.FAILED,
+            )
+            .order_by(ThemeRewriteJob.queued_at.desc())
+            .limit(1)
+        )
+    else:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="job_id_or_active_topic_id_required",
+        )
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="theme_job_not_found")
+    try:
+        skip_failed_theme_job(db, job)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    db.commit()
+    notify_theme_rewrite(job)
+    return ThemeRewriteSkipOut(job_id=str(job.id), status=job.status, error=job.error)
 
 
 @router.delete("/pipeline/theme-rewrite")
