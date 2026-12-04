@@ -99,3 +99,18 @@ def test_format_validation_reason_roundtrip():
         "body_en must be 2000-2500 chars (got 1692)",
     )
     assert resolve_integration_error_code(raw) == REASON_REWRITE_VALIDATION_FAILED
+
+
+def test_theme_editor_validation_includes_concrete_detail():
+    raw = (
+        "grpc:StatusCode.FAILED_PRECONDITION:[reason=rewrite_validation_failed] "
+        "RewriteCluster failed after 1 attempts: 1 validation error for "
+        "RewriteResultSchema\nbody_ru\n  Value error, Russian public fields must "
+        "not contain CJK characters [type=value_error]"
+    )
+    human = theme_editor_error_message(raw)
+    assert human.startswith("Черновик не прошёл валидацию")
+    assert "CJK" in human or "иероглиф" in human
+    assert "grpc:" not in human
+    # Banner with detail stays stable.
+    assert theme_editor_error_message(human) == human
