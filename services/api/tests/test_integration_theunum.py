@@ -641,6 +641,69 @@ def test_integration_return_active_topic_after_failure(client, clean_db):
     assert clean_db.get(ActiveTopicSnapshot, topic.id).status == ActiveTopicSnapshotStatus.ACTIVE
 
 
+def test_integration_list_theme_rewrite_hides_old_failed(client, clean_db):
+    from common.dispatch_mode import set_dispatch_mode
+    from db.enums import (
+        ActiveTopicSnapshotStatus,
+        DispatchMode,
+        ThemeRewriteJobStatus,
+    )
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+
+    set_dispatch_mode(clean_db, DispatchMode.MANUAL)
+    topic = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=6,
+        title="Old fail",
+        score=1.0,
+        material_count=3,
+        source_count=2,
+        headlines=["Old fail"],
+        member_refs=[{"raw_item_id": str(__import__("uuid").uuid4())}],
+        status=ActiveTopicSnapshotStatus.PICKED,
+    )
+    clean_db.add(topic)
+    clean_db.flush()
+    old = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.FAILED,
+        title="yesterday",
+        error="old",
+        queued_at=datetime.now(UTC) - timedelta(days=2),
+        finished_at=datetime.now(UTC) - timedelta(days=2),
+    )
+    fresh = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.FAILED,
+        title="today",
+        error="new",
+        queued_at=datetime.now(UTC),
+        finished_at=datetime.now(UTC),
+    )
+    live = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.QUEUED,
+        title="live",
+        queued_at=datetime.now(UTC) - timedelta(days=3),
+    )
+    clean_db.add_all([old, fresh, live])
+    clean_db.commit()
+
+    resp = client.get(
+        "/integrations/theunum/v1/pipeline/theme-rewrite",
+        headers=AUTH_HEADERS,
+        params=[
+            ("status", "queued"),
+            ("status", "failed"),
+        ],
+    )
+    assert resp.status_code == 200
+    titles = {item["title"] for item in resp.json()["items"]}
+    assert "today" in titles
+    assert "live" in titles
+    assert "yesterday" not in titles
+
+
 def test_integration_retry_theme_rewrite_after_failure(client, clean_db):
     from db.enums import ActiveTopicSnapshotStatus, ThemeRewriteJobStatus
     from db.models import ThemeRewriteJob
