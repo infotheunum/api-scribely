@@ -8,8 +8,14 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from db.enums import DraftRevisionKind, DraftStatus, GenerationMode, ThemeRewriteJobStatus
-from db.models import Draft, DraftRevision, ThemeRewriteJob
+from db.enums import (
+    DraftRevisionKind,
+    DraftStatus,
+    GenerationMode,
+    ThemeRewriteJobStatus,
+    TopicStatus,
+)
+from db.models import Draft, DraftRevision, NewsCluster, ThemeRewriteJob
 from sqlalchemy.orm import Session
 
 from common.integration_reasons import resolve_theme_job_reason
@@ -31,7 +37,12 @@ def theme_preview_has_body(preview: object | None) -> bool:
 
 
 def theme_job_can_accept(job: Any) -> bool:
-    """True when editor may promote result_preview into a Draft."""
+    """True when editor may promote result_preview into a Draft.
+
+    ``cluster_id`` is optional: rewrite-service often persists ``result_preview``
+    while the worker rollback after gRPC failure leaves ``cluster_id`` null.
+    Accept creates a stub cluster when needed.
+    """
     status = getattr(getattr(job, "status", None), "value", getattr(job, "status", None))
     if str(status) != ThemeRewriteJobStatus.FAILED:
         return False
@@ -39,9 +50,29 @@ def theme_job_can_accept(job: Any) -> bool:
         return False
     if getattr(job, "draft_id", None) is not None:
         return False
-    if getattr(job, "cluster_id", None) is None:
-        return False
     return theme_preview_has_body(getattr(job, "result_preview", None))
+
+
+def _ensure_cluster_for_accept(db: Session, job: ThemeRewriteJob, *, trace_id: str) -> uuid.UUID:
+    if job.cluster_id is not None:
+        return job.cluster_id
+    cluster = NewsCluster(
+        topic="active_topic",
+        topic_status=TopicStatus.IN_TOPIC,
+        priority_score=0.0,
+        trace_id=trace_id,
+    )
+    db.add(cluster)
+    db.flush()
+    job.cluster_id = cluster.id
+    if not job.trace_id:
+        job.trace_id = trace_id
+    logger.info(
+        "theme accept stub cluster id=%s job=%s (worker left cluster_id null)",
+        cluster.id,
+        job.id,
+    )
+    return cluster.id
 
 
 def _preview_str(preview: dict, key: str) -> str:
@@ -73,8 +104,6 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
         raise ValueError("theme_job_dismissed")
     if job.draft_id is not None:
         raise ValueError("theme_job_already_has_draft")
-    if job.cluster_id is None:
-        raise ValueError("theme_job_no_cluster")
     preview = job.result_preview if isinstance(job.result_preview, dict) else None
     if not theme_preview_has_body(preview):
         raise ValueError("theme_job_no_preview")
@@ -98,9 +127,10 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
     reason = resolve_theme_job_reason(job.error)
     now = datetime.now(UTC)
     trace_id = (job.trace_id or "").strip() or f"theme-accept-{job.id}"
+    cluster_id = _ensure_cluster_for_accept(db, job, trace_id=trace_id)
 
     draft = Draft(
-        cluster_id=job.cluster_id,
+        cluster_id=cluster_id,
         title_en=title_en,
         body_en=body_en,
         title_ru=title_ru,

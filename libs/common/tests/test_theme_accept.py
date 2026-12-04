@@ -13,26 +13,22 @@ def test_theme_preview_has_body() -> None:
     assert not theme_preview_has_body(None)
 
 
-def test_theme_job_can_accept_requires_cluster_and_body() -> None:
+def test_theme_job_can_accept_requires_body_not_cluster() -> None:
     base = dict(
         status="failed",
         error="body_ru must be at least 1500 chars (got 900)",
         draft_id=None,
-        cluster_id="c1",
+        cluster_id=None,
         result_preview={"title_ru": "T", "body_ru": "short body"},
     )
     assert theme_job_can_accept(SimpleNamespace(**base)) is True
-    assert theme_job_can_accept(SimpleNamespace(**{**base, "cluster_id": None})) is False
+    assert theme_job_can_accept(SimpleNamespace(**{**base, "cluster_id": "c1"})) is True
     assert (
-        theme_job_can_accept(
-            SimpleNamespace(**{**base, "result_preview": {"title_ru": "T"}})
-        )
+        theme_job_can_accept(SimpleNamespace(**{**base, "result_preview": {"title_ru": "T"}}))
         is False
     )
     assert theme_job_can_accept(SimpleNamespace(**{**base, "status": "done"})) is False
     assert (
-        theme_job_can_accept(
-            SimpleNamespace(**{**base, "error": "dismissed: editor_skip"})
-        )
+        theme_job_can_accept(SimpleNamespace(**{**base, "error": "dismissed: editor_skip"}))
         is False
     )
