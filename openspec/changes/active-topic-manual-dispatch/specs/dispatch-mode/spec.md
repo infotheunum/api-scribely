@@ -8,8 +8,9 @@ The system SHALL expose AppSetting `dispatch.mode` with values `auto` and
 `manual` (default `auto`).
 
 When `dispatch.mode` is `auto`, the worker SHALL run auto cluster dispatch
-Enrich/Rewrite and SHALL NOT run theme-rewrite LLM ticks or hourly active-topic
-builds that exist solely for manual pick.
+Enrich/Rewrite and SHALL NOT run theme-rewrite LLM ticks. The worker SHALL
+still run the hourly active-topic Trends rebuild (once per hour) so the
+editorial list stays fresh while auto drafts continue.
 
 When `dispatch.mode` is `manual`, the worker SHALL NOT create drafts via
 `run_dispatch_cycle` auto selection and SHALL run active-topic hourly builds

@@ -175,19 +175,24 @@ def _run_dispatch_tick() -> None:
 
 
 def _run_active_topics_tick() -> None:
-    """Hourly Актуальная тема snapshot — only in manual dispatch mode."""
+    """Hourly Актуальная тема snapshot — once per hour in auto and manual.
+
+    Theme-rewrite LLM queue stays manual-only; Trends rebuild is shared so
+    editors always see a fresh list while auto dispatch keeps writing drafts.
+    """
     from common.active_topics_rebuild import run_active_topics_rebuild
-    from common.dispatch_mode import is_manual_dispatch
+    from common.dispatch_mode import get_dispatch_mode
 
     _heartbeat()
     session = new_session()
     try:
-        if not is_manual_dispatch(session):
-            return
-        if not generation_allowed(session):
-            return
+        mode = get_dispatch_mode(session).value
         stats = run_active_topics_rebuild(session)
-        logger.info("active_topics tick: built=%s", stats.get("built_rows"))
+        logger.info(
+            "active_topics tick: mode=%s built=%s",
+            mode,
+            stats.get("built_rows"),
+        )
     except Exception:
         session.rollback()
         logger.exception("active_topics tick failed unexpectedly")
@@ -242,7 +247,7 @@ def build_scheduler() -> BackgroundScheduler:
         hours=1,
         id="theunum_categories_sync",
     )
-    # Актуальная тема: top of each hour 08–17 Europe/Minsk (manual only).
+    # Актуальная тема: once at top of each hour 08–17 Europe/Minsk (auto + manual).
     scheduler.add_job(
         _run_active_topics_tick,
         "cron",
