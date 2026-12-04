@@ -75,6 +75,11 @@ DEFAULT_PICK_RETENTION_HOURS = 48
 DEFAULT_CARRY_HOURS = 6
 # Target minimum cards after rebuild (carry fills the gap; hard cap still 40).
 DEFAULT_LIST_FLOOR = 8
+# When the normal window yields zero pickable topics, widen once so Trends
+# is not left blank after editors claim the only cards in the short window.
+STARVATION_WINDOW_HOURS = 12
+STARVATION_MIN_MATERIALS = 2
+STARVATION_MIN_SOURCES = 1
 # Weight of freshness vs volume so hourly rebuild prefers newer stories
 # (must outweigh a +1 source gap across the lookback window).
 _RECENCY_RANK_WEIGHT = 16.0
@@ -708,6 +713,90 @@ def build_active_topic_snapshots(
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
+    # Starvation: short window emptied (or only claimed cards left) and nothing
+    # to carry → widen lookback once with softer floors so Trends is not blank.
+    if not scored and not previous_active and window_hours < STARVATION_WINDOW_HOURS:
+        starve_since = moment - timedelta(hours=STARVATION_WINDOW_HOURS)
+        starve_min_m = min(min_materials, STARVATION_MIN_MATERIALS)
+        starve_min_s = min(min_sources, STARVATION_MIN_SOURCES)
+        clusters = list(
+            db.scalars(
+                select(NewsCluster)
+                .where(NewsCluster.created_at >= starve_since)
+                .options(
+                    joinedload(NewsCluster.raw_items).joinedload(RawItem.source),
+                )
+                .order_by(NewsCluster.priority_score.desc())
+            ).unique()
+        )
+        groups = []
+        skipped_sponsored_items = 0
+        skipped_sponsored_clusters = 0
+        for cluster in clusters:
+            emb = _cluster_embedding(cluster)
+            if not emb or not cluster.raw_items:
+                continue
+            clean_items = [
+                item for item in cluster.raw_items if not _raw_item_is_sponsored(item)
+            ]
+            skipped_sponsored_items += len(cluster.raw_items) - len(clean_items)
+            if not clean_items:
+                skipped_sponsored_clusters += 1
+                continue
+            best: tuple[_TopicGroup, float] | None = None
+            for group in groups:
+                score = _cosine_similarity(emb, group.embedding)
+                if score >= merge_threshold and (best is None or score > best[1]):
+                    best = (group, score)
+            if best is None:
+                group = _TopicGroup(embedding=emb)
+                groups.append(group)
+            else:
+                group = best[0]
+            group.cluster_ids.append(cluster.id)
+            group.priority = max(group.priority, float(cluster.priority_score or 0.0))
+            for item in clean_items:
+                group.items.append(item)
+                if item.title:
+                    group.titles.append(item.title.strip())
+                if item.source_id:
+                    group.source_ids.add(item.source_id)
+        scored = []
+        skipped_picked = 0
+        skipped_stale = 0
+        for group in groups:
+            material_count = len(group.items)
+            source_count = len(group.source_ids)
+            if material_count < starve_min_m or source_count < starve_min_s:
+                continue
+            newest = _group_newest_at(group)
+            if newest is None or newest < starve_since:
+                skipped_stale += 1
+                continue
+            if _overlaps_claimed(_group_claim_keys(group), claimed):
+                skipped_picked += 1
+                continue
+            rank = (
+                material_count * 1.0
+                + source_count * 1.5
+                + group.priority * 0.1
+                + _recency_rank_boost(
+                    newest, moment=moment, window_hours=STARVATION_WINDOW_HOURS
+                )
+            )
+            scored.append((rank, group))
+        scored.sort(key=lambda row: row[0], reverse=True)
+        since = starve_since
+        window_hours = STARVATION_WINDOW_HOURS
+        logger.info(
+            "active_topics starvation_fill candidates=%s window_h=%s "
+            "min_materials=%s min_sources=%s clusters=%s",
+            len(scored),
+            window_hours,
+            starve_min_m,
+            starve_min_s,
+            len(clusters),
+        )
 
     # One rewrite channel for the whole batch — LLM keys live only there.
     rewrite_channel = None
