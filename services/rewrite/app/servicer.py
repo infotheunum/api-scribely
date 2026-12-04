@@ -265,6 +265,7 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                     flags_text=flags_text,
                     style_overlay_note=style_note,
                     prefer_key_alias=(request.context.llm_key_alias or None),
+                    source_body_chars=body_chars,
                     **force,
                 )
             except AllKeysExhaustedError as exc:
