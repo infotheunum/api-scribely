@@ -35,21 +35,29 @@ def _auth_token() -> str:
 
 def theme_rewrite_payload(job: Any) -> dict[str, Any]:
     """Serialize ThemeRewriteJob (ORM) for Unum webhook + AdminRealtime."""
+    from common.integration_reasons import resolve_theme_job_reason
+
     status = getattr(job.status, "value", job.status)
+    status_s = str(status)
     draft_id = getattr(job, "draft_id", None)
     active_topic_id = getattr(job, "active_topic_id", None)
     started = getattr(job, "started_at", None)
     finished = getattr(job, "finished_at", None)
     queued = getattr(job, "queued_at", None)
+    error = job.error
+    failed = status_s == "failed"
     return {
         "job_id": str(job.id),
-        "status": str(status),
+        "status": status_s,
         "generation_mode": "manual",
         "title": job.title or "",
         "active_topic_id": str(active_topic_id) if active_topic_id else None,
         "draft_id": str(draft_id) if draft_id else None,
         "angle": job.angle,
-        "error": job.error,
+        "error": error,
+        "reason_code": resolve_theme_job_reason(error) if failed else None,
+        "can_retry": failed,
+        "can_skip": failed,
         "queued_by": job.queued_by,
         "queued_at": queued.isoformat() if queued is not None else None,
         "started_at": started.isoformat() if started is not None else None,

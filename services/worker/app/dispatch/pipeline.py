@@ -131,11 +131,16 @@ def _deferred_cluster_ids(db: Session, *, now: datetime) -> set[uuid.UUID]:
 
 
 def _record_failed_cluster(db: Session, cluster_id: uuid.UUID, details: str) -> None:
+    from common.integration_reasons import is_body_too_short_message
+
     raw = get_setting(db, FAILED_QUEUE_SETTING_KEY, {})
     queue = raw if isinstance(raw, dict) else {}
     key = str(cluster_id)
     previous = queue.get(key, {}) if isinstance(queue.get(key), dict) else {}
     failures = int(previous.get("failures", 0)) + 1
+    # Short body: no second auto attempt — editor regenerates manually if needed.
+    if is_body_too_short_message(details):
+        failures = max(failures, 2)
     now = datetime.now(UTC)
     retry_after = now if failures < 2 else now + timedelta(hours=FAILED_QUEUE_DEFER_HOURS)
     queue[key] = {

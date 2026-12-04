@@ -5,11 +5,13 @@ from common.integration_reasons import (
     REASON_OPENROUTER_PAYMENT_REQUIRED,
     REASON_OPENROUTER_RATE_LIMITED,
     REASON_PIPELINE_DEGRADED,
+    REASON_REWRITE_BODY_TOO_SHORT,
     REASON_REWRITE_VALIDATION_FAILED,
     classify_openrouter_message,
     format_integration_error,
     parse_integration_error_detail,
     resolve_integration_error_code,
+    theme_editor_error_message,
 )
 
 
@@ -21,7 +23,10 @@ def test_classify_payment_required():
 
 
 def test_classify_rate_limited():
-    assert classify_openrouter_message("HTTP 429: rate limit exceeded") == REASON_OPENROUTER_RATE_LIMITED
+    assert (
+        classify_openrouter_message("HTTP 429: rate limit exceeded")
+        == REASON_OPENROUTER_RATE_LIMITED
+    )
 
 
 def test_classify_keys_exhausted():
@@ -32,7 +37,10 @@ def test_classify_keys_exhausted():
 
 
 def test_classify_http_402():
-    assert classify_openrouter_message("HTTP 402: Payment Required") == REASON_OPENROUTER_PAYMENT_REQUIRED
+    assert (
+        classify_openrouter_message("HTTP 402: Payment Required")
+        == REASON_OPENROUTER_PAYMENT_REQUIRED
+    )
 
 
 def test_classify_validation_not_keys_exhausted():
@@ -42,6 +50,16 @@ def test_classify_validation_not_keys_exhausted():
     )
     assert classify_openrouter_message(msg) == REASON_REWRITE_VALIDATION_FAILED
     assert resolve_integration_error_code(msg) == REASON_REWRITE_VALIDATION_FAILED
+
+
+def test_classify_body_too_short():
+    msg = (
+        "RewriteCluster failed after 1 attempts: 1 validation error for RewriteResultSchema "
+        "Value error, body_ru must be at least 1500 chars (got 1431)"
+    )
+    assert classify_openrouter_message(msg) == REASON_REWRITE_BODY_TOO_SHORT
+    assert "Короткий текст" in theme_editor_error_message(msg)
+    assert "body_ru" in theme_editor_error_message(msg)
 
 
 def test_classify_unknown_defaults_to_degraded_not_keys():

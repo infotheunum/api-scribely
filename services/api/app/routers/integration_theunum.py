@@ -808,11 +808,24 @@ def integration_put_dispatch_mode(
 
 
 @router.get("/pipeline/active-topics", response_model=ActiveTopicsOut)
-def integration_list_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
-    from common.active_topics import list_active_topics
+def integration_list_active_topics(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> ActiveTopicsOut:
+    from common.active_topics import (
+        list_active_topics,
+        mark_auto_rebuild_started,
+        should_auto_rebuild_empty_trends,
+    )
     from common.dispatch_mode import get_dispatch_mode
 
     built_at, window_hours, rows = list_active_topics(db)
+    # Empty Trends: kick a background rebuild (throttled) so editors are not
+    # stuck until the hourly tick — starvation fill runs inside rebuild.
+    if not rows and should_auto_rebuild_empty_trends(db):
+        mark_auto_rebuild_started(db)
+        db.commit()
+        background_tasks.add_task(_run_active_topics_rebuild_job)
     return ActiveTopicsOut(
         built_at=built_at,
         window_hours=window_hours,
@@ -1209,6 +1222,8 @@ def integration_list_theme_rewrite(
         "queued_waiting": queued_waiting,
         "mode": get_dispatch_mode(db).value,
     }
+    from common.integration_reasons import resolve_theme_job_reason
+
     return ThemeRewriteListOut(
         items=[
             ThemeRewriteOut(
@@ -1224,6 +1239,13 @@ def integration_list_theme_rewrite(
                     "active_topic_id": str(row.active_topic_id),
                     "angle": row.angle,
                     "queued_at": row.queued_at.isoformat() if row.queued_at else None,
+                    "reason_code": (
+                        resolve_theme_job_reason(row.error)
+                        if row.status == ThemeRewriteJobStatus.FAILED
+                        else None
+                    ),
+                    "can_retry": row.status == ThemeRewriteJobStatus.FAILED,
+                    "can_skip": row.status == ThemeRewriteJobStatus.FAILED,
                 },
             )
             for row in rows

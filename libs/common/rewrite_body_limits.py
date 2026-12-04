@@ -9,7 +9,8 @@ Sparse / truncated RSS sources use a lower floor so the model is not forced
 to invent prose to hit BODY_MIN_CHARS (editorial audit Dec 2026).
 """
 
-# Hard floor for normal sources: shorter bodies are regenerated.
+# Hard floor for normal sources. Shorter bodies fail once (no length-editor
+# regenerate loop) — editor retries or skips manually from the theme queue.
 BODY_MIN_CHARS = 1500
 
 # Aspiration in prompts (models aim here; not a second hard gate).

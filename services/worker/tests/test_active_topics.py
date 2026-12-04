@@ -465,6 +465,104 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
         enqueue_theme_rewrite(clean_db, active_topic_id=topic.id)
 
 
+def test_starvation_fill_widens_window_when_short_lookback_empty(clean_db, monkeypatch):
+    """If the 3h window is empty, rebuild once from 12h with softer floors."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    # Avoid gRPC hop in unit tests.
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_via_rewrite",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    sources = _add_sources(clean_db, prefix="starve", count=2)
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="starve", emb=emb)
+    moment = datetime.now(UTC)
+    # Age just outside the default 3h window but inside 12h starvation window.
+    for cluster in clean_db.scalars(select(NewsCluster)):
+        cluster.created_at = moment - timedelta(hours=5)
+    for item in clean_db.scalars(select(RawItem)):
+        item.fetched_at = moment - timedelta(hours=5)
+    clean_db.commit()
+
+    rows = build_active_topic_snapshots(clean_db, now=moment)
+    clean_db.commit()
+    assert len(rows) >= 1
+    assert rows[0].window_hours == 12
+    assert rows[0].title.startswith("Тема:")
+
+
+def test_starvation_runs_when_previous_active_are_all_claimed(clean_db, monkeypatch):
+    """Claimed ACTIVE twins must not block 12h starvation fill."""
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    from db.enums import ActiveTopicSnapshotStatus
+    from db.models import ActiveTopicSnapshot
+    from sqlalchemy import select
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_via_rewrite",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    sources = _add_sources(clean_db, prefix="claimstarve", count=2)
+    emb = [0.0, 1.0] + [0.0] * 14
+    _add_clusters(clean_db, sources=sources, prefix="claimstarve", emb=emb)
+    moment = datetime.now(UTC)
+    for cluster in clean_db.scalars(select(NewsCluster)):
+        cluster.created_at = moment - timedelta(hours=5)
+    for item in clean_db.scalars(select(RawItem)):
+        item.fetched_at = moment - timedelta(hours=5)
+
+    # Claimed twin: ACTIVE would be hidden on list → not carryable → must starve.
+    claimed_raw = str(uuid.uuid4())
+    claimed_refs = [{"raw_item_id": claimed_raw, "url": "https://x.example/old"}]
+    clean_db.add(
+        ActiveTopicSnapshot(
+            built_at=moment - timedelta(hours=1),
+            window_hours=3,
+            title="Уже взятая тема",
+            score=9.0,
+            material_count=3,
+            source_count=2,
+            headlines=["Уже взятая тема"],
+            member_refs=claimed_refs,
+            status=ActiveTopicSnapshotStatus.ACTIVE,
+            created_at=moment - timedelta(hours=1),
+        )
+    )
+    clean_db.add(
+        ActiveTopicSnapshot(
+            built_at=moment - timedelta(hours=1),
+            window_hours=3,
+            title="Уже взятая тема",
+            score=9.0,
+            material_count=3,
+            source_count=2,
+            headlines=["Уже взятая тема"],
+            member_refs=claimed_refs,
+            status=ActiveTopicSnapshotStatus.PICKED,
+            created_at=moment - timedelta(hours=1),
+        )
+    )
+    clean_db.commit()
+
+    rows = build_active_topic_snapshots(clean_db, now=moment)
+    clean_db.commit()
+    assert len(rows) >= 1
+    assert any(r.window_hours == 12 for r in rows)
+
+
 def test_list_backfills_german_title_to_russian(clean_db, monkeypatch):
     """Latin (DE/EN) ACTIVE titles must become RU on list, not wait for rebuild."""
     import uuid
