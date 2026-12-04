@@ -1064,6 +1064,8 @@ def integration_retry_theme_rewrite(
                 detail=str(exc),
             ) from exc
 
+        from common.theme_chrome_fp import supersede_older_terminal_theme_jobs
+
         job = ThemeRewriteJob(
             id=uuid.uuid4(),
             active_topic_id=topic.id,
@@ -1075,6 +1077,8 @@ def integration_retry_theme_rewrite(
             queued_by=body.queued_by,
         )
         db.add(job)
+        db.flush()
+        supersede_older_terminal_theme_jobs(db, topic_id=topic.id, keep_job_id=job.id)
         db.commit()
         db.refresh(job)
     from datetime import UTC
@@ -1174,7 +1178,18 @@ def integration_list_theme_rewrite(
                 ),
             )
         )
-    rows = [row for row in db.scalars(stmt) if not is_dismissed_theme_job_error(row.error)]
+    # Newest first (queued_at desc): keep one row per topic so Retry spam
+    # does not fill the Queue with duplicate FAILED titles.
+    seen_topics: set = set()
+    rows: list = []
+    for row in db.scalars(stmt):
+        if is_dismissed_theme_job_error(row.error):
+            continue
+        topic_key = row.active_topic_id
+        if topic_key in seen_topics:
+            continue
+        seen_topics.add(topic_key)
+        rows.append(row)
     drafts_today = int(
         db.scalar(select(func.count()).select_from(Draft).where(Draft.created_at >= start)) or 0
     )

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 DISMISS_REASON = "dismissed: chrome_sponsor_false_positive"
+SUPERSEDED_BY_RETRY = "superseded_by_retry"
 
 # LLM / probe wording from nav chrome and over-broad text markers (Dec 2026).
 _CHROME_FP_ERROR = re.compile(
@@ -36,7 +37,42 @@ def is_chrome_sponsor_false_positive_error(error: str | None) -> bool:
 
 
 def is_dismissed_theme_job_error(error: str | None) -> bool:
-    return (error or "").startswith("dismissed:")
+    raw = error or ""
+    return raw.startswith("dismissed:") or raw == SUPERSEDED_BY_RETRY
+
+
+def supersede_older_terminal_theme_jobs(db: Session, *, topic_id, keep_job_id) -> int:
+    """Hide prior FAILED/CANCELLED/EXPIRED rows after a fresh Retry enqueue."""
+    now = datetime.now(UTC)
+    n = 0
+    for job in db.scalars(
+        select(ThemeRewriteJob).where(
+            ThemeRewriteJob.active_topic_id == topic_id,
+            ThemeRewriteJob.id != keep_job_id,
+            ThemeRewriteJob.status.in_(
+                (
+                    ThemeRewriteJobStatus.FAILED,
+                    ThemeRewriteJobStatus.CANCELLED,
+                    ThemeRewriteJobStatus.EXPIRED,
+                )
+            ),
+        )
+    ):
+        if is_dismissed_theme_job_error(job.error):
+            continue
+        job.status = ThemeRewriteJobStatus.CANCELLED
+        job.error = SUPERSEDED_BY_RETRY
+        job.finished_at = job.finished_at or now
+        n += 1
+    if n:
+        db.flush()
+        logger.info(
+            "theme jobs superseded_by_retry topic=%s n=%s keep=%s",
+            topic_id,
+            n,
+            keep_job_id,
+        )
+    return n
 
 
 def dismiss_chrome_sponsor_false_positive_jobs(
