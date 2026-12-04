@@ -1012,7 +1012,8 @@ def integration_retry_theme_rewrite(
     """Re-queue after failed/cancelled/expired without re-claiming the topic."""
     from common.active_topics import (
         RETRYABLE_JOB_STATUSES,
-        topic_has_live_theme_job,
+        clear_stale_in_flight_theme_jobs,
+        get_live_theme_job,
     )
     from common.dispatch_mode import get_dispatch_mode, is_manual_dispatch
     from common.generation_hours import effective_daily_limit
@@ -1030,43 +1031,52 @@ def integration_retry_theme_rewrite(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="active_topic_empty")
     if topic.status != ActiveTopicSnapshotStatus.PICKED:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_not_picked")
-    if topic_has_live_theme_job(db, topic.id):
+
+    clear_stale_in_flight_theme_jobs(db, topic.id)
+    live = get_live_theme_job(db, topic.id)
+    if live is not None and live.status == ThemeRewriteJobStatus.QUEUED:
+        # Idempotent: second Повторить returns the already-queued job.
+        db.commit()
+        job = live
+    elif live is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_already_queued")
-
-    latest = db.scalar(
-        select(ThemeRewriteJob)
-        .where(ThemeRewriteJob.active_topic_id == topic.id)
-        .order_by(ThemeRewriteJob.queued_at.desc())
-        .limit(1)
-    )
-    if latest is None or latest.status not in RETRYABLE_JOB_STATUSES:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_not_retryable")
-
-    try:
-        manual_model = resolve_manual_model(body.llm_model or latest.llm_model)
-        effort = resolve_reasoning_effort(
-            manual_model,
-            body.reasoning_effort if body.reasoning_effort is not None else latest.reasoning_effort,
+    else:
+        latest = db.scalar(
+            select(ThemeRewriteJob)
+            .where(ThemeRewriteJob.active_topic_id == topic.id)
+            .order_by(ThemeRewriteJob.queued_at.desc())
+            .limit(1)
         )
-    except ValueError as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+        if latest is None or latest.status not in RETRYABLE_JOB_STATUSES:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_not_retryable")
 
-    job = ThemeRewriteJob(
-        id=uuid.uuid4(),
-        active_topic_id=topic.id,
-        status=ThemeRewriteJobStatus.QUEUED,
-        title=topic.title,
-        angle=body.angle if body.angle is not None else latest.angle,
-        llm_model=manual_model.id,
-        reasoning_effort=effort,
-        queued_by=body.queued_by,
-    )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
+        try:
+            manual_model = resolve_manual_model(body.llm_model or latest.llm_model)
+            effort = resolve_reasoning_effort(
+                manual_model,
+                body.reasoning_effort
+                if body.reasoning_effort is not None
+                else latest.reasoning_effort,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
+        job = ThemeRewriteJob(
+            id=uuid.uuid4(),
+            active_topic_id=topic.id,
+            status=ThemeRewriteJobStatus.QUEUED,
+            title=topic.title,
+            angle=body.angle if body.angle is not None else latest.angle,
+            llm_model=manual_model.id,
+            reasoning_effort=effort,
+            queued_by=body.queued_by,
+        )
+        db.add(job)
+        db.commit()
+        db.refresh(job)
     from datetime import UTC
     from zoneinfo import ZoneInfo
 
