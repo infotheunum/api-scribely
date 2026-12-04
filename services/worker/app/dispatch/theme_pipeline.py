@@ -270,6 +270,8 @@ def enqueue_theme_rewrite_retry(
     if latest is None or latest.status not in RETRYABLE_JOB_STATUSES:
         raise ValueError("active_topic_not_retryable")
 
+    from common.theme_chrome_fp import supersede_older_terminal_theme_jobs
+
     job = ThemeRewriteJob(
         id=uuid.uuid4(),
         active_topic_id=topic.id,
@@ -284,6 +286,8 @@ def enqueue_theme_rewrite_retry(
         queued_at=datetime.now(UTC),
     )
     db.add(job)
+    db.flush()
+    supersede_older_terminal_theme_jobs(db, topic_id=topic.id, keep_job_id=job.id)
     db.flush()
     return job
 
