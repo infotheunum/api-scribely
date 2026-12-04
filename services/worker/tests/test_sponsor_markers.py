@@ -63,3 +63,17 @@ def test_html_ignores_sponsored_post_in_script_enums():
         "<article><p>Ordinary news body without a badge.</p></article>"
     )
     assert find_sponsor_marker_in_html(html) is None
+
+
+def test_html_ignores_techcrunch_mega_menu_partner_content():
+    # Every TC article has mega-menu «Partner Content» → /sponsored/.
+    # Pillowfort / Labs product news must not quarantine as advertorial.
+    chrome = (
+        '<p class="wp-block-techcrunch-mega-menu-link">'
+        '\t<a href="/sponsored/" >\t\tPartner Content\t</a> </p>'
+        '<p class="wp-block-techcrunch-mega-menu-link">'
+        '\t<a href="/brand-studio/" >\t\tBrand Studio\t</a> </p>'
+        "<article><h1>Google launches Pillowfort</h1>"
+        "<p>Google Labs released a browser-based AI canvas for games.</p></article>"
+    )
+    assert find_sponsor_marker_in_html(chrome) is None

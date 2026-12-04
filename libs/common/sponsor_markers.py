@@ -7,8 +7,9 @@ HTML must not treat ``rel="sponsored"`` on ad iframes as article sponsorship —
 Help Net Security (and peers) put that on every page banner. Prefer visible
 badge text and article-level class/meta markers.
 
-Also ignore site chrome: Al Jazeera (and peers) put a nav link
-«Sponsored Content» → ``/sponsored/`` on every article page.
+Also ignore site chrome that appears on every article:
+- Al Jazeera nav «Sponsored Content» → ``/sponsored/``
+- TechCrunch mega-menu «Partner Content» → ``/sponsored/``
 """
 
 from __future__ import annotations
@@ -66,10 +67,12 @@ _HTML_SPONSOR_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 _SCRIPT_STYLE = re.compile(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>")
 # Global chrome that must not count as «this article is sponsored».
 _NAV_FOOTER = re.compile(r"(?is)<(?:nav|footer)\b[^>]*>.*?</(?:nav|footer)>")
-# Hub index links («Sponsored Content» → /sponsored/) appear in menus/divs.
+# Hub index links («Sponsored Content» / «Partner Content» → /sponsored/).
 _SPONSORED_HUB_LINK = re.compile(r'(?is)<a\b[^>]*\bhref=["\'][^"\']*/sponsored/?["\'][^>]*>.*?</a>')
 # Al Jazeera (and peers) duplicate menu items outside <nav>.
 _MENU_ITEM = re.compile(r"(?is)<li\b[^>]*(?:menu__item|sub-menu-item)[^>]*>.*?</li>")
+# TechCrunch WP mega-menu wraps hub links in <p class="…mega-menu-link">.
+_MEGA_MENU_LINK = re.compile(r"(?is)<p\b[^>]*\b(?:mega-menu-link|menu-utility)[^>]*>.*?</p>")
 
 COMPLIANCE_SPONSOR_PREFIX = "[COMPLIANCE: sponsored_or_partner"
 
@@ -86,10 +89,11 @@ def find_sponsor_marker(text: str | None) -> str | None:
 
 
 def _html_for_sponsor_scan(html: str) -> str:
-    """Remove chrome/hub links so site-wide «Sponsored Content» nav is ignored."""
+    """Remove chrome/hub links so site-wide Partner/Sponsored nav is ignored."""
     cleaned = _SCRIPT_STYLE.sub(" ", html)
     cleaned = _NAV_FOOTER.sub(" ", cleaned)
     cleaned = _MENU_ITEM.sub(" ", cleaned)
+    cleaned = _MEGA_MENU_LINK.sub(" ", cleaned)
     cleaned = _SPONSORED_HUB_LINK.sub(" ", cleaned)
     return cleaned
 
