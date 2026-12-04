@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy.orm import Session
+
 from common.active_topics import build_active_topic_snapshots, list_active_topics
 from common.dispatch_mode import get_dispatch_mode
 from common.theunum_active_topics_webhook import notify_active_topics_rebuilt
-from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
 
 def run_active_topics_rebuild(db: Session) -> dict:
     """Build snapshot, commit, notify Unum. Caller owns session lifecycle if needed."""
+    from common.theme_chrome_fp import dismiss_chrome_sponsor_false_positive_jobs
+
+    dismiss_chrome_sponsor_false_positive_jobs(db)
     rows = build_active_topic_snapshots(db)
     db.commit()
     built_at, window_hours, listed = list_active_topics(db)
