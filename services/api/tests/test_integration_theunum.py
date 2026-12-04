@@ -690,6 +690,60 @@ def test_integration_list_dismisses_chrome_sponsor_fp_failed(client, clean_db):
     assert job.error == DISMISS_REASON
 
 
+def test_integration_list_theme_rewrite_dedupes_same_topic(client, clean_db):
+    from common.dispatch_mode import set_dispatch_mode
+    from db.enums import (
+        ActiveTopicSnapshotStatus,
+        DispatchMode,
+        ThemeRewriteJobStatus,
+    )
+    from db.models import ActiveTopicSnapshot, ThemeRewriteJob
+
+    set_dispatch_mode(clean_db, DispatchMode.MANUAL)
+    topic = ActiveTopicSnapshot(
+        built_at=datetime.now(UTC),
+        window_hours=1,
+        title="3,700 Bitcoin From Early Mining Rewards Move to SegWit",
+        score=1.0,
+        material_count=3,
+        source_count=2,
+        headlines=["btc"],
+        member_refs=[{"raw_item_id": str(__import__("uuid").uuid4())}],
+        status=ActiveTopicSnapshotStatus.PICKED,
+    )
+    clean_db.add(topic)
+    clean_db.flush()
+    older = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.FAILED,
+        title=topic.title,
+        error="theme_sources_too_thin:614<1000",
+        queued_at=datetime.now(UTC) - timedelta(minutes=30),
+        finished_at=datetime.now(UTC) - timedelta(minutes=30),
+    )
+    newer = ThemeRewriteJob(
+        active_topic_id=topic.id,
+        status=ThemeRewriteJobStatus.FAILED,
+        title=topic.title,
+        error="theme_sources_too_thin:614<1000",
+        queued_at=datetime.now(UTC),
+        finished_at=datetime.now(UTC),
+    )
+    clean_db.add_all([older, newer])
+    clean_db.commit()
+
+    resp = client.get(
+        "/integrations/theunum/v1/pipeline/theme-rewrite",
+        headers=AUTH_HEADERS,
+        params=[("status", "failed")],
+    )
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    topic_items = [i for i in items if i["title"] == topic.title]
+    assert len(topic_items) == 1
+    assert topic_items[0]["job_id"] == str(newer.id)
+
+
 def test_integration_list_theme_rewrite_hides_old_failed(client, clean_db):
     from common.dispatch_mode import set_dispatch_mode
     from db.enums import (
