@@ -466,7 +466,7 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
 
 
 def test_starvation_fill_widens_window_when_short_lookback_empty(clean_db, monkeypatch):
-    """If the 3h window is empty, rebuild once from 12h with softer floors."""
+    """If the default window is empty, rebuild once from starvation lookback."""
     from datetime import UTC, datetime, timedelta
 
     from sqlalchemy import select
@@ -484,22 +484,22 @@ def test_starvation_fill_widens_window_when_short_lookback_empty(clean_db, monke
     emb = [1.0] + [0.0] * 15
     _add_clusters(clean_db, sources=sources, prefix="starve", emb=emb)
     moment = datetime.now(UTC)
-    # Age just outside the default 3h window but inside 12h starvation window.
+    # Outside default 6h window, inside 18h starvation window.
     for cluster in clean_db.scalars(select(NewsCluster)):
-        cluster.created_at = moment - timedelta(hours=5)
+        cluster.created_at = moment - timedelta(hours=8)
     for item in clean_db.scalars(select(RawItem)):
-        item.fetched_at = moment - timedelta(hours=5)
+        item.fetched_at = moment - timedelta(hours=8)
     clean_db.commit()
 
     rows = build_active_topic_snapshots(clean_db, now=moment)
     clean_db.commit()
     assert len(rows) >= 1
-    assert rows[0].window_hours == 12
+    assert rows[0].window_hours == 18
     assert rows[0].title.startswith("Тема:")
 
 
 def test_starvation_runs_when_previous_active_are_all_claimed(clean_db, monkeypatch):
-    """Claimed ACTIVE twins must not block 12h starvation fill."""
+    """Claimed ACTIVE twins must not block starvation fill."""
     import uuid
     from datetime import UTC, datetime, timedelta
 
@@ -520,9 +520,9 @@ def test_starvation_runs_when_previous_active_are_all_claimed(clean_db, monkeypa
     _add_clusters(clean_db, sources=sources, prefix="claimstarve", emb=emb)
     moment = datetime.now(UTC)
     for cluster in clean_db.scalars(select(NewsCluster)):
-        cluster.created_at = moment - timedelta(hours=5)
+        cluster.created_at = moment - timedelta(hours=8)
     for item in clean_db.scalars(select(RawItem)):
-        item.fetched_at = moment - timedelta(hours=5)
+        item.fetched_at = moment - timedelta(hours=8)
 
     # Claimed twin: ACTIVE would be hidden on list → not carryable → must starve.
     claimed_raw = str(uuid.uuid4())
@@ -560,7 +560,7 @@ def test_starvation_runs_when_previous_active_are_all_claimed(clean_db, monkeypa
     rows = build_active_topic_snapshots(clean_db, now=moment)
     clean_db.commit()
     assert len(rows) >= 1
-    assert any(r.window_hours == 12 for r in rows)
+    assert any(r.window_hours == 18 for r in rows)
 
 
 def test_list_backfills_german_title_to_russian(clean_db, monkeypatch):
@@ -646,12 +646,12 @@ def test_empty_rebuild_carries_previous_active(clean_db, monkeypatch):
     titles = {row.title for row in first}
     first_ids = {row.id for row in first}
 
-    # Age clusters out of the 3h window so the next rebuild finds nothing fresh.
+    # Age beyond starvation lookback so only carry/keep can restore Trends.
     moment = datetime.now(UTC)
     for cluster in clean_db.scalars(select(NewsCluster)):
-        cluster.created_at = moment - timedelta(hours=5)
+        cluster.created_at = moment - timedelta(hours=20)
     for item in clean_db.scalars(select(RawItem)):
-        item.fetched_at = moment - timedelta(hours=5)
+        item.fetched_at = moment - timedelta(hours=20)
     clean_db.commit()
 
     second = build_active_topic_snapshots(clean_db, now=moment)
@@ -690,12 +690,12 @@ def test_thin_rebuild_carries_previous_until_floor(clean_db, monkeypatch):
     assert len(first) == 2
     titles_first = {row.title for row in first}
 
-    # Drop story B out of window; keep A fresh → rebuild should carry B.
+    # Drop story B beyond starvation lookback; keep A fresh → carry B.
     moment = datetime.now(UTC)
     for item in clean_db.scalars(select(RawItem).where(RawItem.external_id.like("cb-%"))):
-        item.fetched_at = moment - timedelta(hours=5)
+        item.fetched_at = moment - timedelta(hours=20)
     for cluster in clean_db.scalars(select(NewsCluster).where(NewsCluster.trace_id.like("cb-%"))):
-        cluster.created_at = moment - timedelta(hours=5)
+        cluster.created_at = moment - timedelta(hours=20)
     clean_db.commit()
 
     rebuilt = build_active_topic_snapshots(clean_db, now=moment)
