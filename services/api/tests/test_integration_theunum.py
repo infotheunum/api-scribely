@@ -783,10 +783,12 @@ def test_integration_retry_theme_rewrite_after_failure(client, clean_db):
     assert queued[0].queued_by == "admin-retry"
     assert queued[0].angle == "prior-angle"
 
-    conflict = client.post(
+    # Second Повторить is idempotent — returns the same QUEUED job.
+    again = client.post(
         "/integrations/theunum/v1/pipeline/theme-rewrite/retry",
         headers=AUTH_HEADERS,
         json={"active_topic_id": str(topic.id)},
     )
-    assert conflict.status_code == 409
-    assert conflict.json()["detail"] == "active_topic_already_queued"
+    assert again.status_code == 201
+    assert again.json()["job_id"] == body["job_id"]
+    assert again.json()["status"] == ThemeRewriteJobStatus.QUEUED

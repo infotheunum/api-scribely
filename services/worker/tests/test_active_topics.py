@@ -431,8 +431,9 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
     )
     clean_db.commit()
 
-    with pytest.raises(ValueError, match="active_topic_already_queued"):
-        enqueue_theme_rewrite_retry(clean_db, active_topic_id=topic.id)
+    # Retry while still QUEUED returns the same job (idempotent Повторить).
+    again = enqueue_theme_rewrite_retry(clean_db, active_topic_id=topic.id)
+    assert again.id == first.id
 
     first.status = ThemeRewriteJobStatus.FAILED
     first.error = "timeout"
