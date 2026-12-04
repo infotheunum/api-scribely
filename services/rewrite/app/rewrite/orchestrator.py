@@ -343,6 +343,7 @@ def rewrite_cluster(
         get_setting(db, CRITICAL_FACTS_BLOCK_KEY, CRITICAL_FACTS_BLOCK_DEFAULT)
     )
     last_error: Exception | None = None
+    attempts_used = 0
     retry_note = ""
     previous_draft_json = ""
     provider_keys = settings.llm_provider_keys(db)
@@ -353,6 +354,7 @@ def rewrite_cluster(
         if locale_enabled(locales, code)
     )
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempts_used = attempt
         try:
             editor_preferred_alias = (
                 "anthropic"
@@ -499,4 +501,6 @@ def rewrite_cluster(
                     "Исправь только перечисленные нарушения, сверяясь с оригиналами. "
                     "Не добавляй новых фактов, цифр, дат, имён или источников."
                 )
-    raise RuntimeError(f"RewriteCluster failed after {MAX_ATTEMPTS} attempts: {last_error}")
+    raise RuntimeError(
+        f"RewriteCluster failed after {attempts_used} attempts: {last_error}"
+    )

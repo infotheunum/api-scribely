@@ -62,6 +62,22 @@ def test_classify_body_too_short():
     assert "body_ru" in theme_editor_error_message(msg)
 
 
+def test_theme_editor_humanizes_wrapped_grpc_short_body():
+    raw = (
+        "grpc:StatusCode.FAILED_PRECONDITION:[reason=rewrite_body_too_short] "
+        "RewriteCluster failed after 2 attempts: 1 validation error for "
+        "RewriteResultSchema Value error, body_ru must be at least 1500 chars "
+        "(got 905)"
+    )
+    assert resolve_integration_error_code(raw) == REASON_REWRITE_BODY_TOO_SHORT
+    human = theme_editor_error_message(raw)
+    assert human.startswith("Короткий текст")
+    assert "905 < 1500" in human
+    assert "grpc:" not in human
+    # Idempotent for already-human copy.
+    assert theme_editor_error_message(human) == human
+
+
 def test_classify_unknown_defaults_to_degraded_not_keys():
     assert classify_openrouter_message("weird boom from upstream") == REASON_PIPELINE_DEGRADED
 

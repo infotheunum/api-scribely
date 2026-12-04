@@ -54,6 +54,30 @@ def test_theme_rewrite_payload_short_body_failure_hints() -> None:
     assert payload["reason_code"] == "rewrite_body_too_short"
 
 
+def test_theme_rewrite_payload_strips_raw_grpc_short_body() -> None:
+    job = SimpleNamespace(
+        id="11111111-1111-1111-1111-111111111111",
+        status="failed",
+        title="BTC",
+        active_topic_id=None,
+        draft_id=None,
+        angle=None,
+        error=(
+            "grpc:StatusCode.FAILED_PRECONDITION:[reason=rewrite_body_too_short] "
+            "body_ru must be at least 1500 chars (got 905)"
+        ),
+        queued_by=None,
+        queued_at=None,
+        started_at=None,
+        finished_at=None,
+        trace_id=None,
+    )
+    payload = theme_rewrite_payload(job)
+    assert payload["reason_code"] == "rewrite_body_too_short"
+    assert payload["error"].startswith("Короткий текст")
+    assert "grpc:" not in payload["error"]
+
+
 def test_notify_skips_without_url(monkeypatch) -> None:
     monkeypatch.delenv("THEUNUM_THEME_REWRITE_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("THEUNUM_API_BASE_URL", raising=False)
