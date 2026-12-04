@@ -22,6 +22,11 @@
       `_best_title` предпочитает уже-RU headline среди источников
 - [x] **B3.** Тесты (mock translate); без ключа — fallback на оригинал
 
+## Wave B′ — Trends cadence
+
+- [x] **B4.** Hourly active-topics rebuild once per hour in **auto** (and
+      manual); theme-rewrite LLM stays manual-only
+
 ## Wave C — Latency + structure
 
 - [ ] **C1.** Setting `dispatch.theme_max_sources` + selection by tier/body
