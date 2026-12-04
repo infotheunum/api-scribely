@@ -79,7 +79,7 @@ def test_build_active_topics_counts_materials_and_sources(clean_db, monkeypatch)
 
     built_at, window, listed = list_active_topics(clean_db)
     assert built_at is not None
-    assert window == 3
+    assert window == 6
     assert listed
 
 
