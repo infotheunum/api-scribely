@@ -15,7 +15,38 @@ from db.models import ActiveTopicSnapshot, NewsCluster, RawItem, ThemeRewriteJob
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, joinedload
 
+from common.sponsor_markers import text_looks_sponsored
+
 logger = logging.getLogger(__name__)
+
+
+def _raw_item_is_sponsored(item: RawItem) -> bool:
+    """Sponsored / partner articles must never become Trends cards."""
+    return text_looks_sponsored(item.title, item.body)
+
+
+def _snapshot_looks_sponsored(db: Session, row: ActiveTopicSnapshot) -> bool:
+    """True when a carried card still points at sponsored source material."""
+    headline_blob = "\n".join(h for h in (row.headlines or []) if isinstance(h, str))
+    if text_looks_sponsored(row.title, headline_blob):
+        return True
+    raw_ids: list[uuid.UUID] = []
+    for ref in row.member_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        raw = ref.get("raw_item_id")
+        if not raw:
+            continue
+        try:
+            raw_ids.append(uuid.UUID(str(raw)))
+        except ValueError:
+            continue
+    if not raw_ids:
+        return False
+    for item in db.scalars(select(RawItem).where(RawItem.id.in_(raw_ids))):
+        if _raw_item_is_sponsored(item):
+            return True
+    return False
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -552,9 +583,16 @@ def build_active_topic_snapshots(
     )
 
     groups: list[_TopicGroup] = []
+    skipped_sponsored_items = 0
+    skipped_sponsored_clusters = 0
     for cluster in clusters:
         emb = _cluster_embedding(cluster)
         if not emb or not cluster.raw_items:
+            continue
+        clean_items = [item for item in cluster.raw_items if not _raw_item_is_sponsored(item)]
+        skipped_sponsored_items += len(cluster.raw_items) - len(clean_items)
+        if not clean_items:
+            skipped_sponsored_clusters += 1
             continue
         best: tuple[_TopicGroup, float] | None = None
         for group in groups:
@@ -568,7 +606,7 @@ def build_active_topic_snapshots(
             group = best[0]
         group.cluster_ids.append(cluster.id)
         group.priority = max(group.priority, float(cluster.priority_score or 0.0))
-        for item in cluster.raw_items:
+        for item in clean_items:
             group.items.append(item)
             if item.title:
                 group.titles.append(item.title.strip())
@@ -708,6 +746,8 @@ def build_active_topic_snapshots(
     for old in previous_active:
         if len(drafted) >= list_floor or len(drafted) >= 40:
             break
+        if _snapshot_looks_sponsored(db, old):
+            continue
         keys = member_claim_keys(old.member_refs, title=old.title)
         if not keys:
             continue
@@ -750,6 +790,7 @@ def build_active_topic_snapshots(
     logger.info(
         "active_topics built=%s carried=%s window_h=%s carry_h=%s floor=%s "
         "clusters_scanned=%s skipped_picked=%s skipped_stale=%s "
+        "skipped_sponsored_items=%s skipped_sponsored_clusters=%s "
         "title_reused=%s title_translated=%s title_cache=%s",
         len(created),
         carried,
@@ -759,6 +800,8 @@ def build_active_topic_snapshots(
         len(clusters),
         skipped_picked,
         skipped_stale,
+        skipped_sponsored_items,
+        skipped_sponsored_clusters,
         reused,
         translated,
         stats,
@@ -789,14 +832,24 @@ def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTo
     claimed = _claimed_story_key_sets(db, since=datetime.now(UTC) - timedelta(hours=pick_retention))
     visible: list[ActiveTopicSnapshot] = []
     hid = 0
+    hid_sponsored = 0
     for row in rows:
+        if _snapshot_looks_sponsored(db, row):
+            row.status = ActiveTopicSnapshotStatus.SUPERSEDED
+            hid_sponsored += 1
+            continue
         keys = member_claim_keys(row.member_refs, title=row.title)
         if claimed and keys and _overlaps_claimed(keys, claimed):
             row.status = ActiveTopicSnapshotStatus.PICKED
             hid += 1
             continue
         visible.append(row)
-    if hid:
+    if hid or hid_sponsored:
         db.flush()
-        logger.info("active_topics list hid_claimed=%s remaining=%s", hid, len(visible))
+        logger.info(
+            "active_topics list hid_claimed=%s hid_sponsored=%s remaining=%s",
+            hid,
+            hid_sponsored,
+            len(visible),
+        )
     return rows[0].built_at, rows[0].window_hours, visible

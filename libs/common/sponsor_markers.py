@@ -90,6 +90,12 @@ def find_sponsor_marker(text: str | None) -> str | None:
     return None
 
 
+def text_looks_sponsored(*parts: str | None) -> bool:
+    """True when any non-empty part carries a deterministic sponsor marker."""
+    blob = "\n".join(part for part in parts if isinstance(part, str) and part.strip())
+    return find_sponsor_marker(blob) is not None
+
+
 def _html_for_sponsor_scan(html: str) -> str:
     """Remove chrome/hub links so site-wide Partner/Sponsored nav is ignored."""
     cleaned = _SCRIPT_STYLE.sub(" ", html)
