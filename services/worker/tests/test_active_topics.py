@@ -465,6 +465,39 @@ def test_retry_after_failed_job_keeps_picked_and_enqueues(clean_db):
         enqueue_theme_rewrite(clean_db, active_topic_id=topic.id)
 
 
+def test_starvation_fill_widens_window_when_short_lookback_empty(clean_db, monkeypatch):
+    """If the 3h window is empty, rebuild once from 12h with softer floors."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_to_ru",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    # Avoid gRPC hop in unit tests.
+    monkeypatch.setattr(
+        "common.topic_title_ru.translate_title_via_rewrite",
+        lambda title, **_k: f"Тема: {title}",
+    )
+    sources = _add_sources(clean_db, prefix="starve", count=2)
+    emb = [1.0] + [0.0] * 15
+    _add_clusters(clean_db, sources=sources, prefix="starve", emb=emb)
+    moment = datetime.now(UTC)
+    # Age just outside the default 3h window but inside 12h starvation window.
+    for cluster in clean_db.scalars(select(NewsCluster)):
+        cluster.created_at = moment - timedelta(hours=5)
+    for item in clean_db.scalars(select(RawItem)):
+        item.fetched_at = moment - timedelta(hours=5)
+    clean_db.commit()
+
+    rows = build_active_topic_snapshots(clean_db, now=moment)
+    clean_db.commit()
+    assert len(rows) >= 1
+    assert rows[0].window_hours == 12
+    assert rows[0].title.startswith("Тема:")
+
+
 def test_list_backfills_german_title_to_russian(clean_db, monkeypatch):
     """Latin (DE/EN) ACTIVE titles must become RU on list, not wait for rebuild."""
     import uuid
