@@ -487,6 +487,8 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 rewrite_kwargs: dict = {
                     "context": enrich_resp.context,
                     "trace_id": cluster.trace_id,
+                    # Persist rejected title/body onto this job before abort.
+                    "theme_job_id": str(job.id),
                 }
                 if job.llm_model:
                     rewrite_kwargs["llm_model"] = job.llm_model
@@ -535,24 +537,29 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 notify_draft_ready(draft)
                 dispatched += 1
             except grpc.RpcError as exc:
+                job_id = job.id
                 db.rollback()
-                job = db.get(ThemeRewriteJob, job.id)
+                db.expire_all()
+                job = db.get(ThemeRewriteJob, job_id)
                 if job is not None and job.status != ThemeRewriteJobStatus.CANCELLED:
                     job.status = ThemeRewriteJobStatus.FAILED
                     # Editor-facing copy for Unum Queue (retry / skip) — not raw gRPC.
                     job.error = theme_editor_error_message(
                         f"grpc:{exc.code()}:{exc.details()}"
                     )[:500]
-                    preview = preview_from_grpc_trailing_metadata(
-                        getattr(exc, "trailing_metadata", lambda: None)()
-                    )
-                    if preview:
-                        job.result_preview = preview
+                    # Prefer preview already committed by rewrite (theme_job_id path);
+                    # fall back to gRPC trailing metadata when present.
+                    if not job.result_preview:
+                        preview = preview_from_grpc_trailing_metadata(
+                            getattr(exc, "trailing_metadata", lambda: None)()
+                        )
+                        if preview:
+                            job.result_preview = preview
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
                     failed += 1
-                logger.exception("theme rewrite failed job=%s", job.id if job else None)
+                logger.exception("theme rewrite failed job=%s", job_id)
             except ValueError as exc:
                 db.rollback()
                 job = db.get(ThemeRewriteJob, job.id)

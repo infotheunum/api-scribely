@@ -28,15 +28,48 @@ _NOT_IMPLEMENTED_MSG = (
 )
 
 
+def _persist_theme_job_preview(db, theme_job_id: str, preview: dict | None) -> None:
+    """Write rejected rewrite text onto ThemeRewriteJob before abort (Queue UI)."""
+    if not preview or not (theme_job_id or "").strip():
+        return
+    import uuid as _uuid
+
+    from db.models import ThemeRewriteJob
+
+    try:
+        job_id = _uuid.UUID(theme_job_id.strip())
+    except ValueError:
+        logger.warning("theme_job_id invalid for result_preview: %s", theme_job_id)
+        return
+    job = db.get(ThemeRewriteJob, job_id)
+    if job is None:
+        logger.warning("theme_job missing for result_preview id=%s", job_id)
+        return
+    job.result_preview = preview
+    try:
+        db.commit()
+        logger.info(
+            "theme_job result_preview saved id=%s keys=%s",
+            job_id,
+            sorted(preview.keys()),
+        )
+    except Exception:
+        db.rollback()
+        logger.exception("theme_job result_preview commit failed id=%s", job_id)
+
+
 def _abort_with_preview(
     context,
     *,
     code: grpc.StatusCode,
     detail: str,
     preview: dict | None,
+    db=None,
+    theme_job_id: str = "",
 ) -> None:
-    """FAILED_PRECONDITION (+ optional rejected title/body for Queue)."""
+    """FAILED_PRECONDITION (+ persist rejected title/body for Queue)."""
     if preview:
+        _persist_theme_job_preview(db, theme_job_id, preview)
         payload = json.dumps(preview, ensure_ascii=False).encode("utf-8")
         # Cap ~48KiB — enough for EN+RU bodies; metadata hard limits vary.
         if len(payload) > 48_000:
@@ -76,6 +109,8 @@ def _abort_runtime_dead_letter(
     method: str,
     exc: RuntimeError,
     preview: dict | None = None,
+    db=None,
+    theme_job_id: str = "",
 ) -> None:
     """Tag validation / regenerate dead-letters so worker does not show keys_exhausted."""
     detail = str(exc)
@@ -86,6 +121,8 @@ def _abort_runtime_dead_letter(
             code=grpc.StatusCode.FAILED_PRECONDITION,
             detail=format_integration_error(REASON_REWRITE_BODY_TOO_SHORT, detail),
             preview=preview,
+            db=db,
+            theme_job_id=theme_job_id,
         )
     if any(
         token in lower
@@ -96,6 +133,8 @@ def _abort_runtime_dead_letter(
             code=grpc.StatusCode.FAILED_PRECONDITION,
             detail=format_integration_error(REASON_REWRITE_VALIDATION_FAILED, detail),
             preview=preview,
+            db=db,
+            theme_job_id=theme_job_id,
         )
     logger.error("%s dead-letter for cluster %s: %s", method, cluster_id, exc)
     _abort_with_preview(
@@ -103,6 +142,8 @@ def _abort_runtime_dead_letter(
         code=grpc.StatusCode.INTERNAL,
         detail=format_integration_error(REASON_REWRITE_VALIDATION_FAILED, detail),
         preview=preview,
+        db=db,
+        theme_job_id=theme_job_id,
     )
 
 
@@ -276,6 +317,7 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                 else "Оверлей стиля не назначен — используй house style."
             )
 
+            theme_job_id = getattr(request, "theme_job_id", "") or ""
             try:
                 from common.rewrite_body_limits import is_unrewritable_source_body
 
@@ -319,6 +361,8 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                     method="RewriteCluster",
                     exc=exc,
                     preview=exc.preview,
+                    db=db,
+                    theme_job_id=theme_job_id,
                 )
             except RuntimeError as exc:
                 _abort_runtime_dead_letter(
@@ -326,6 +370,8 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                     cluster_id=request.context.cluster_id,
                     method="RewriteCluster",
                     exc=exc,
+                    db=db,
+                    theme_job_id=theme_job_id,
                 )
 
             attribution_urls = [s.url for s in request.context.sources]
