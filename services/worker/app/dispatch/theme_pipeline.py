@@ -14,6 +14,9 @@ from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.integration_reasons import theme_editor_error_message
 from common.llm_token_totals import record_token_usage
 from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
+from common.theme_result_preview import (
+    preview_from_grpc_trailing_metadata,
+)
 from common.theunum_draft_webhook import notify_draft_ready
 from common.theunum_theme_webhook import notify_theme_rewrite
 from common.tracing import get_trace_id, new_trace_id, set_trace_id
@@ -540,6 +543,11 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     job.error = theme_editor_error_message(
                         f"grpc:{exc.code()}:{exc.details()}"
                     )[:500]
+                    preview = preview_from_grpc_trailing_metadata(
+                        getattr(exc, "trailing_metadata", lambda: None)()
+                    )
+                    if preview:
+                        job.result_preview = preview
                     job.finished_at = datetime.now(UTC)
                     db.commit()
                     notify_theme_rewrite(job)
