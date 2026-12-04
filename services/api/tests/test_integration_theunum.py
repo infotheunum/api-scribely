@@ -956,9 +956,12 @@ def test_integration_accept_theme_rewrite_from_preview(client, clean_db):
     assert topic.status == ActiveTopicSnapshotStatus.PICKED
 
 
-def test_integration_accept_theme_rewrite_requires_cluster(client, clean_db):
-    topic, job = _picked_topic_with_failed_job(clean_db)
-    job.result_preview = {"title_ru": "T", "body_ru": "body ok"}
+def test_integration_accept_theme_rewrite_without_cluster(client, clean_db):
+    from db.enums import ThemeRewriteJobStatus
+    from db.models import Draft
+
+    _topic, job = _picked_topic_with_failed_job(clean_db)
+    job.result_preview = {"title_ru": "T", "body_ru": "body ok enough"}
     clean_db.commit()
 
     resp = client.post(
@@ -966,15 +969,15 @@ def test_integration_accept_theme_rewrite_requires_cluster(client, clean_db):
         headers=AUTH_HEADERS,
         json={"job_id": str(job.id)},
     )
-    assert resp.status_code == 409
-    assert resp.json()["detail"] == "theme_job_no_cluster"
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == ThemeRewriteJobStatus.DONE
+    clean_db.refresh(job)
+    assert job.cluster_id is not None
+    assert clean_db.get(Draft, job.draft_id) is not None
 
 
 def test_integration_list_theme_rewrite_exposes_can_accept(client, clean_db):
-    source = _source(clean_db)
-    cluster = _cluster(clean_db, source)
     _topic, job = _picked_topic_with_failed_job(clean_db)
-    job.cluster_id = cluster.id
     job.result_preview = {"title_en": "T", "body_en": "enough text"}
     clean_db.commit()
 
