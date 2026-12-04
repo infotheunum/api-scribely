@@ -15,9 +15,10 @@ logger = logging.getLogger(__name__)
 
 def run_active_topics_rebuild(db: Session) -> dict:
     """Build snapshot, commit, notify Unum. Caller owns session lifecycle if needed."""
-    from common.theme_chrome_fp import dismiss_chrome_sponsor_false_positive_jobs
+    from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
+    from common.theme_chrome_fp import sweep_theme_queue_noise
 
-    dismiss_chrome_sponsor_false_positive_jobs(db)
+    sweep_theme_queue_noise(db, min_source_chars=THEME_MIN_SOURCE_CHARS)
     rows = build_active_topic_snapshots(db)
     db.commit()
     built_at, window_hours, listed = list_active_topics(db)
