@@ -906,3 +906,85 @@ def test_integration_retry_theme_rewrite_after_failure(client, clean_db):
     assert again.status_code == 201
     assert again.json()["job_id"] == body["job_id"]
     assert again.json()["status"] == ThemeRewriteJobStatus.QUEUED
+
+
+def test_integration_accept_theme_rewrite_from_preview(client, clean_db):
+    from db.enums import (
+        ActiveTopicSnapshotStatus,
+        DraftStatus,
+        GenerationMode,
+        ThemeRewriteJobStatus,
+    )
+    from db.models import Draft, ThemeRewriteJob
+
+    source = _source(clean_db)
+    cluster = _cluster(clean_db, source)
+    topic, job = _picked_topic_with_failed_job(clean_db)
+    job.cluster_id = cluster.id
+    job.trace_id = cluster.trace_id
+    job.error = "body_ru must be at least 1500 chars (got 900)"
+    job.result_preview = {
+        "title_ru": "Роше кибератака",
+        "title_en": "Roche cyberattack",
+        "body_ru": "Короткий текст " * 40,
+        "body_en": "Short body " * 40,
+    }
+    clean_db.commit()
+
+    resp = client.post(
+        "/integrations/theunum/v1/pipeline/theme-rewrite/accept",
+        headers=AUTH_HEADERS,
+        json={"job_id": str(job.id)},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == ThemeRewriteJobStatus.DONE
+    assert body["draft_id"]
+    assert body["meta"]["accepted_from_preview"] is True
+    assert body["meta"]["can_accept"] is False
+
+    clean_db.refresh(job)
+    assert job.status == ThemeRewriteJobStatus.DONE
+    assert job.draft_id is not None
+    draft = clean_db.get(Draft, job.draft_id)
+    assert draft is not None
+    assert draft.status == DraftStatus.DRAFTING
+    assert draft.generation_mode == GenerationMode.MANUAL
+    assert draft.generation_meta.get("accepted_from_preview") is True
+    assert draft.body_ru.startswith("Короткий текст")
+    clean_db.refresh(topic)
+    assert topic.status == ActiveTopicSnapshotStatus.PICKED
+
+
+def test_integration_accept_theme_rewrite_requires_cluster(client, clean_db):
+    topic, job = _picked_topic_with_failed_job(clean_db)
+    job.result_preview = {"title_ru": "T", "body_ru": "body ok"}
+    clean_db.commit()
+
+    resp = client.post(
+        "/integrations/theunum/v1/pipeline/theme-rewrite/accept",
+        headers=AUTH_HEADERS,
+        json={"job_id": str(job.id)},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "theme_job_no_cluster"
+
+
+def test_integration_list_theme_rewrite_exposes_can_accept(client, clean_db):
+    source = _source(clean_db)
+    cluster = _cluster(clean_db, source)
+    _topic, job = _picked_topic_with_failed_job(clean_db)
+    job.cluster_id = cluster.id
+    job.result_preview = {"title_en": "T", "body_en": "enough text"}
+    clean_db.commit()
+
+    resp = client.get(
+        "/integrations/theunum/v1/pipeline/theme-rewrite",
+        headers=AUTH_HEADERS,
+        params={"status": "failed"},
+    )
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["meta"]["can_accept"] is True
+    assert items[0]["meta"]["has_result_preview"] is True

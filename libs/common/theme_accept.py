@@ -1,0 +1,157 @@
+"""Accept failed theme rewrite preview as a manual Draft (editor override)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from db.enums import DraftRevisionKind, DraftStatus, GenerationMode, ThemeRewriteJobStatus
+from db.models import Draft, DraftRevision, ThemeRewriteJob
+from sqlalchemy.orm import Session
+
+from common.integration_reasons import resolve_theme_job_reason
+from common.theme_chrome_fp import is_dismissed_theme_job_error
+
+logger = logging.getLogger(__name__)
+
+_SLUG_SAFE = re.compile(r"[^a-z0-9]+")
+
+
+def theme_preview_has_body(preview: object | None) -> bool:
+    if not isinstance(preview, dict):
+        return False
+    for key in ("body_ru", "body_en"):
+        val = preview.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
+def theme_job_can_accept(job: Any) -> bool:
+    """True when editor may promote result_preview into a Draft."""
+    status = getattr(getattr(job, "status", None), "value", getattr(job, "status", None))
+    if str(status) != ThemeRewriteJobStatus.FAILED:
+        return False
+    if is_dismissed_theme_job_error(getattr(job, "error", None)):
+        return False
+    if getattr(job, "draft_id", None) is not None:
+        return False
+    if getattr(job, "cluster_id", None) is None:
+        return False
+    return theme_preview_has_body(getattr(job, "result_preview", None))
+
+
+def _preview_str(preview: dict, key: str) -> str:
+    val = preview.get(key)
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _slug_from_title(title: str) -> str | None:
+    raw = title.strip().lower()
+    if not raw:
+        return None
+    # Keep latin/digits; RU titles fall back to truncated transliteration-free slug.
+    ascii_ish = raw.encode("ascii", "ignore").decode("ascii")
+    base = _SLUG_SAFE.sub("-", ascii_ish).strip("-")
+    if not base:
+        base = f"theme-{uuid.uuid4().hex[:10]}"
+    return base[:80]
+
+
+def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewriteJob:
+    """Create Draft from job.result_preview and mark job DONE.
+
+    Raises ValueError with stable detail codes for HTTP 409 mapping.
+    """
+    status = getattr(job.status, "value", job.status)
+    if str(status) != ThemeRewriteJobStatus.FAILED:
+        raise ValueError("theme_job_not_failed")
+    if is_dismissed_theme_job_error(job.error):
+        raise ValueError("theme_job_dismissed")
+    if job.draft_id is not None:
+        raise ValueError("theme_job_already_has_draft")
+    if job.cluster_id is None:
+        raise ValueError("theme_job_no_cluster")
+    preview = job.result_preview if isinstance(job.result_preview, dict) else None
+    if not theme_preview_has_body(preview):
+        raise ValueError("theme_job_no_preview")
+    assert preview is not None
+
+    title_en = _preview_str(preview, "title_en")
+    title_ru = _preview_str(preview, "title_ru")
+    body_en = _preview_str(preview, "body_en")
+    body_ru = _preview_str(preview, "body_ru")
+    if not title_en and title_ru:
+        title_en = title_ru
+    if not title_ru and title_en:
+        title_ru = title_en
+    if not body_en and body_ru:
+        body_en = body_ru
+    if not body_ru and body_en:
+        body_ru = body_en
+
+    display_title = title_ru or title_en or (job.title or "")
+    slug = _slug_from_title(display_title)
+    reason = resolve_theme_job_reason(job.error)
+    now = datetime.now(UTC)
+    trace_id = (job.trace_id or "").strip() or f"theme-accept-{job.id}"
+
+    draft = Draft(
+        cluster_id=job.cluster_id,
+        title_en=title_en,
+        body_en=body_en,
+        title_ru=title_ru,
+        body_ru=body_ru,
+        status=DraftStatus.DRAFTING,
+        generation_mode=GenerationMode.MANUAL,
+        generation_meta={
+            "theme_job_id": str(job.id),
+            "active_topic_id": str(job.active_topic_id) if job.active_topic_id else None,
+            "angle": job.angle,
+            "llm_model": job.llm_model,
+            "reasoning_effort": job.reasoning_effort,
+            "accepted_from_preview": True,
+            "accepted_reason_code": reason,
+        },
+        trace_id=trace_id,
+        rewrite_llm_model=job.llm_model,
+        seo_title_en=title_en or None,
+        seo_title_ru=title_ru or None,
+        slug_en=slug,
+        slug_ru=slug,
+        og_title_en=title_en or None,
+        og_title_ru=title_ru or None,
+        content_generated_at=now,
+        review_report={
+            "accepted_from_preview": True,
+            "accepted_reason_code": reason,
+        },
+    )
+    db.add(draft)
+    db.flush()
+    db.add(
+        DraftRevision(
+            draft_id=draft.id,
+            kind=DraftRevisionKind.AI_GENERATED,
+            title_en=title_en,
+            body_en=body_en,
+            title_ru=title_ru,
+            body_ru=body_ru,
+        )
+    )
+
+    job.draft_id = draft.id
+    job.status = ThemeRewriteJobStatus.DONE
+    job.finished_at = now
+    # Keep result_preview + original error text for audit; status=done hides Queue card.
+    db.flush()
+    logger.info(
+        "theme job accepted_from_preview id=%s draft=%s topic=%s",
+        job.id,
+        draft.id,
+        job.active_topic_id,
+    )
+    return job

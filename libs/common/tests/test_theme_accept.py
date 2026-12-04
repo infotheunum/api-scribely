@@ -1,0 +1,38 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from common.theme_accept import theme_job_can_accept, theme_preview_has_body
+
+
+def test_theme_preview_has_body() -> None:
+    assert theme_preview_has_body({"body_ru": "x"})
+    assert theme_preview_has_body({"body_en": " y "})
+    assert not theme_preview_has_body({"title_ru": "only title"})
+    assert not theme_preview_has_body({})
+    assert not theme_preview_has_body(None)
+
+
+def test_theme_job_can_accept_requires_cluster_and_body() -> None:
+    base = dict(
+        status="failed",
+        error="body_ru must be at least 1500 chars (got 900)",
+        draft_id=None,
+        cluster_id="c1",
+        result_preview={"title_ru": "T", "body_ru": "short body"},
+    )
+    assert theme_job_can_accept(SimpleNamespace(**base)) is True
+    assert theme_job_can_accept(SimpleNamespace(**{**base, "cluster_id": None})) is False
+    assert (
+        theme_job_can_accept(
+            SimpleNamespace(**{**base, "result_preview": {"title_ru": "T"}})
+        )
+        is False
+    )
+    assert theme_job_can_accept(SimpleNamespace(**{**base, "status": "done"})) is False
+    assert (
+        theme_job_can_accept(
+            SimpleNamespace(**{**base, "error": "dismissed: editor_skip"})
+        )
+        is False
+    )
