@@ -143,6 +143,25 @@ def _iter_chat_backends(
         yield ("qwen", qwen_key, f"{base}/chat/completions", q_mid)
 
 
+def _normalize_source_lang(source_lang: str | None) -> str | None:
+    lang = (source_lang or "").strip().lower().replace("_", "-")
+    if not lang or lang in {"und", "unknown", "null"}:
+        return None
+    # RawItem/Source store ISO-ish codes: en, de, ru, zh-cn…
+    primary = lang.split("-", 1)[0]
+    return primary or None
+
+
+def _user_prompt_for_title(title: str, *, source_lang: str | None) -> str:
+    raw = title.strip()
+    lang = _normalize_source_lang(source_lang)
+    if lang and lang != "ru":
+        return f"Source language: {lang}\n\n{raw}"
+    if lang == "ru":
+        return f"Source language: ru (verify / keep Russian)\n\n{raw}"
+    return raw
+
+
 def _chat_translate(
     *,
     provider: str,
@@ -151,12 +170,16 @@ def _chat_translate(
     model: str,
     title: str,
     timeout: float,
+    source_lang: str | None = None,
 ) -> str:
     payload: dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": title.strip()},
+            {
+                "role": "user",
+                "content": _user_prompt_for_title(title, source_lang=source_lang),
+            },
         ],
         "temperature": 0.2,
     }
@@ -191,6 +214,7 @@ def translate_title_to_ru(
     qwen_api_key: str | None = None,
     qwen_base_url: str | None = None,
     qwen_model: str | None = None,
+    source_lang: str | None = None,
 ) -> str:
     """Translate one headline to RU via OpenAI and/or Qwen. Raises if all fail."""
     errors: list[str] = []
@@ -210,8 +234,14 @@ def translate_title_to_ru(
                 model=mid,
                 title=title,
                 timeout=timeout,
+                source_lang=source_lang,
             )
-            logger.info("active_topic title translated via %s model=%s", provider, mid)
+            logger.info(
+                "active_topic title translated via %s model=%s source_lang=%s",
+                provider,
+                mid,
+                _normalize_source_lang(source_lang) or "-",
+            )
             return out
         except Exception as exc:
             errors.append(f"{provider}: {exc}")
@@ -229,6 +259,7 @@ def translate_title_via_rewrite(
     *,
     stub: Any | None = None,
     timeout: float = 20.0,
+    source_lang: str | None = None,
 ) -> str:
     """Ask rewrite (where LLM keys live) to translate one headline to RU."""
     from scribely.rewrite.v1 import rewrite_pb2
@@ -243,7 +274,11 @@ def translate_title_via_rewrite(
         client = rewrite_stub(own_channel)
     try:
         resp = client.TranslateTitle(
-            rewrite_pb2.TranslateTitleRequest(title=title.strip(), target_lang="ru"),
+            rewrite_pb2.TranslateTitleRequest(
+                title=title.strip(),
+                target_lang="ru",
+                source_lang=_normalize_source_lang(source_lang) or "",
+            ),
             timeout=timeout,
         )
         out = str(getattr(resp, "title", "") or "").strip()
@@ -261,11 +296,13 @@ def ensure_ru_topic_title(
     translate: bool = True,
     reuse_ru: str | None = None,
     rewrite_stub: Any | None = None,
+    source_lang: str | None = None,
 ) -> str:
     """Return a Russian card title; keep original only if already RU or all paths fail.
 
     reuse_ru: prior RU title for the same story (from last snapshot) — no LLM.
     rewrite_stub: optional live RewriteService stub (avoids per-title channel).
+    source_lang: RawItem/Source.language (en|de|ru|…) for the LLM hint.
     """
     raw = (title or "").strip()
     if not raw:
@@ -285,19 +322,24 @@ def ensure_ru_topic_title(
     with _title_cache_lock:
         _title_cache_stats["miss"] += 1
 
+    lang = _normalize_source_lang(source_lang)
     ru: str | None = None
     local_err: Exception | None = None
     try:
-        ru = translate_title_to_ru(raw)
+        ru = translate_title_to_ru(raw, source_lang=lang)
     except Exception as exc:
         local_err = exc
         try:
-            ru = translate_title_via_rewrite(raw, stub=rewrite_stub)
+            ru = translate_title_via_rewrite(
+                raw, stub=rewrite_stub, source_lang=lang
+            )
         except Exception as grpc_exc:
             logger.error(
-                "active_topic title translate failed local=%s grpc=%s title=%r",
+                "active_topic title translate failed local=%s grpc=%s "
+                "source_lang=%s title=%r",
                 local_err,
                 grpc_exc,
+                lang or "-",
                 raw[:120],
             )
             return raw
