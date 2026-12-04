@@ -16,9 +16,11 @@
 
 ## Wave B — RU titles
 
-- [ ] **B1.** Helper `ensure_ru_topic_title` + detect already-RU
-- [ ] **B2.** Встроить в `build_active_topic_snapshots` (hourly + rebuild)
-- [ ] **B3.** Тесты (mock translate); лимит cost/latency в design окне
+- [x] **B1.** Helper `ensure_ru_topic_title` + detect already-RU
+      (`libs/common/topic_title_ru.py`)
+- [x] **B2.** Встроить в `build_active_topic_snapshots` (hourly + rebuild);
+      `_best_title` предпочитает уже-RU headline среди источников
+- [x] **B3.** Тесты (mock translate); без ключа — fallback на оригинал
 
 ## Wave C — Latency + structure
 

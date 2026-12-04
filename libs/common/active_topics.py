@@ -149,9 +149,13 @@ def _cluster_embedding(cluster: NewsCluster) -> list[float] | None:
 
 
 def _best_title(items: list[RawItem]) -> str:
+    from common.topic_title_ru import is_predominantly_russian
+
     ranked = sorted(
         items,
         key=lambda i: (
+            # Prefer an already-Russian headline when sources are mixed EN/RU.
+            1 if is_predominantly_russian(i.title or "") else 0,
             1 if i.is_full_text else 0,
             len(i.body or ""),
             -(i.source.tier if i.source else 99),
@@ -478,6 +482,8 @@ def build_active_topic_snapshots(
         scored.append((rank, group))
     scored.sort(key=lambda row: row[0], reverse=True)
 
+    from common.topic_title_ru import ensure_ru_topic_title
+
     for rank, group in scored[:40]:
         # Dedupe member refs by raw_item id while keeping order.
         seen: set[str] = set()
@@ -511,7 +517,8 @@ def build_active_topic_snapshots(
             id=uuid.uuid4(),
             built_at=moment,
             window_hours=window_hours,
-            title=_best_title(group.items),
+            # Card title for editors is RU; source headlines stay as-is.
+            title=ensure_ru_topic_title(_best_title(group.items)),
             score=float(rank),
             material_count=len(member_refs),
             source_count=len(group.source_ids),
