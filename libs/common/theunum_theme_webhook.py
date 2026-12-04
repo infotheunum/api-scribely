@@ -33,7 +33,29 @@ def _auth_token() -> str:
     )
 
 
-def theme_rewrite_payload(job: Any) -> dict[str, Any]:
+def theme_generation_attempt(job: Any, db: Any | None = None) -> int:
+    """1-based count of rewrite jobs for this topic (initial + retries)."""
+    topic_id = getattr(job, "active_topic_id", None)
+    if topic_id is None:
+        return 1
+    if db is not None:
+        from db.models import ThemeRewriteJob
+        from sqlalchemy import func, select
+
+        n = db.scalar(
+            select(func.count())
+            .select_from(ThemeRewriteJob)
+            .where(ThemeRewriteJob.active_topic_id == topic_id)
+        )
+        return max(1, int(n or 1))
+    # Webhook often has no session — fall back if caller set it.
+    cached = getattr(job, "generation_attempt", None)
+    if isinstance(cached, int) and cached >= 1:
+        return cached
+    return 1
+
+
+def theme_rewrite_payload(job: Any, *, db: Any | None = None) -> dict[str, Any]:
     """Serialize ThemeRewriteJob (ORM) for Unum webhook + AdminRealtime."""
     from common.integration_reasons import (
         resolve_theme_job_reason,
@@ -52,6 +74,7 @@ def theme_rewrite_payload(job: Any) -> dict[str, Any]:
     # Always editor-facing copy — never leak grpc:StatusCode dumps to Unum.
     error = theme_editor_error_message(raw_error) if failed and raw_error else raw_error
     preview = getattr(job, "result_preview", None) if failed else None
+    attempt = theme_generation_attempt(job, db)
     return {
         "job_id": str(job.id),
         "status": status_s,
@@ -66,6 +89,9 @@ def theme_rewrite_payload(job: Any) -> dict[str, Any]:
         "can_skip": failed,
         "result_preview": preview if isinstance(preview, dict) else None,
         "has_result_preview": bool(isinstance(preview, dict) and preview),
+        "generation_attempt": attempt,
+        "llm_model": getattr(job, "llm_model", None),
+        "reasoning_effort": getattr(job, "reasoning_effort", None),
         "queued_by": job.queued_by,
         "queued_at": queued.isoformat() if queued is not None else None,
         "started_at": started.isoformat() if started is not None else None,
@@ -74,7 +100,7 @@ def theme_rewrite_payload(job: Any) -> dict[str, Any]:
     }
 
 
-def notify_theme_rewrite(job: Any, *, timeout: float = 5.0) -> bool:
+def notify_theme_rewrite(job: Any, *, db: Any | None = None, timeout: float = 5.0) -> bool:
     """POST job update to Unum. Never raises — generation must not fail on notify."""
     url = _webhook_url()
     if not url:
@@ -84,7 +110,7 @@ def notify_theme_rewrite(job: Any, *, timeout: float = 5.0) -> bool:
         logger.warning("theme-rewrite webhook skipped: no THEUNUM_API_TOKEN / INTEGRATION_TOKEN")
         return False
 
-    payload = theme_rewrite_payload(job)
+    payload = theme_rewrite_payload(job, db=db)
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",

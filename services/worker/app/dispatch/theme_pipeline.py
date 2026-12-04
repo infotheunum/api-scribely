@@ -407,7 +407,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
     if cleared:
         db.commit()
         for job in stale_notify:
-            notify_theme_rewrite(job)
+            notify_theme_rewrite(job, db=db)
     settings = settings or WorkerSettings()
     daily_limit = effective_daily_limit(db)
     remaining_today = max(0, daily_limit - _drafts_created_today(db))
@@ -441,12 +441,12 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                 job.finished_at = datetime.now(UTC)
                 failed += 1
                 db.commit()
-                notify_theme_rewrite(job)
+                notify_theme_rewrite(job, db=db)
                 continue
             job.status = ThemeRewriteJobStatus.IN_FLIGHT
             job.started_at = datetime.now(UTC)
             db.commit()
-            notify_theme_rewrite(job)
+            notify_theme_rewrite(job, db=db)
             try:
                 cluster = _materialize_cluster_for_job(db, job, topic)
                 job.cluster_id = cluster.id
@@ -480,7 +480,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     job.error = enrich_resp.context.exclusion_evidence or "excluded_by_enrich_flags"
                     job.finished_at = datetime.now(UTC)
                     db.commit()
-                    notify_theme_rewrite(job)
+                    notify_theme_rewrite(job, db=db)
                     failed += 1
                     continue
                 db.commit()
@@ -533,7 +533,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     record_token_usage(db, tokens, calls=2)
                 record_manual_burst_draft(db)
                 db.commit()
-                notify_theme_rewrite(job)
+                notify_theme_rewrite(job, db=db)
                 notify_draft_ready(draft)
                 dispatched += 1
             except grpc.RpcError as exc:
@@ -557,7 +557,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                             job.result_preview = preview
                     job.finished_at = datetime.now(UTC)
                     db.commit()
-                    notify_theme_rewrite(job)
+                    notify_theme_rewrite(job, db=db)
                     failed += 1
                 logger.exception("theme rewrite failed job=%s", job_id)
             except ValueError as exc:
@@ -568,7 +568,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     job.error = theme_editor_error_message(str(exc))[:500]
                     job.finished_at = datetime.now(UTC)
                     db.commit()
-                    notify_theme_rewrite(job)
+                    notify_theme_rewrite(job, db=db)
                     failed += 1
                 logger.warning("theme rewrite rejected job=%s err=%s", job.id if job else None, exc)
             except Exception as exc:
@@ -581,7 +581,7 @@ def run_theme_rewrite_cycle(db: Session, *, settings: WorkerSettings | None = No
                     )[:500]
                     job.finished_at = datetime.now(UTC)
                     db.commit()
-                    notify_theme_rewrite(job)
+                    notify_theme_rewrite(job, db=db)
                     failed += 1
                 logger.exception("theme rewrite unexpected failure")
     finally:
