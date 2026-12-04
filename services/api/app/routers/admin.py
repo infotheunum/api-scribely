@@ -899,11 +899,23 @@ class ActiveTopicsRebuildStartedOut(BaseModel):
     message: str = "active_topics_rebuild_started"
 
 
-def _active_topics_payload(db: Session) -> ActiveTopicsOut:
-    from common.active_topics import list_active_topics
+def _active_topics_payload(
+    db: Session,
+    *,
+    background_tasks: BackgroundTasks | None = None,
+) -> ActiveTopicsOut:
+    from common.active_topics import (
+        list_active_topics,
+        mark_auto_rebuild_started,
+        should_auto_rebuild_empty_trends,
+    )
     from common.dispatch_mode import get_dispatch_mode
 
     built_at, window_hours, rows = list_active_topics(db)
+    if not rows and background_tasks is not None and should_auto_rebuild_empty_trends(db):
+        mark_auto_rebuild_started(db)
+        db.commit()
+        background_tasks.add_task(_run_active_topics_rebuild_job)
     return ActiveTopicsOut(
         built_at=built_at,
         window_hours=window_hours,
@@ -923,9 +935,12 @@ def _active_topics_payload(db: Session) -> ActiveTopicsOut:
 
 
 @router.get("/pipeline/active-topics", response_model=ActiveTopicsOut)
-def get_active_topics(db: Session = Depends(get_db)) -> ActiveTopicsOut:
+def get_active_topics(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> ActiveTopicsOut:
     """Alias of M2M GET /integrations/.../pipeline/active-topics for Unum admin token."""
-    return _active_topics_payload(db)
+    return _active_topics_payload(db, background_tasks=background_tasks)
 
 
 def _run_active_topics_rebuild_job() -> None:
