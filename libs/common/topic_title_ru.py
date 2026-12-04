@@ -23,7 +23,8 @@ _CACHE_MAX = 500
 
 _SYSTEM = (
     "You translate news headlines into Russian for a newsroom UI. "
-    "Keep company names, tickers, and proper nouns. "
+    "Source language may be English, German, or any other Latin-script language. "
+    "Keep company names, tickers (BTC, DAX), and proper nouns. "
     "Return ONLY the Russian headline, no quotes or commentary."
 )
 
