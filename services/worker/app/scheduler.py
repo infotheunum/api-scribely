@@ -29,9 +29,11 @@ _STAGE_SETTING_KEYS = {
     "archival": "pipeline.archival_enabled",
 }
 
-# Stages that produce / advance article generation. Outside working hours
-# these skip; archival and categories sync keep running.
-_GENERATION_STAGES = frozenset({"poll", "cluster", "filter", "dispatch", "compliance"})
+# Only LLM draft generation is gated by generation hours / weekends.
+# RSS poll + cluster + filter keep running 24/7 so manual «Обновить темы»
+# and hourly Trends rebuild always have fresh material. Compliance stays
+# on so leftover DRAFTING can still reach review outside business hours.
+_GENERATION_STAGES = frozenset({"dispatch"})
 
 
 def _stage_enabled(session, stage: str) -> bool:
@@ -174,6 +176,47 @@ def _run_dispatch_tick() -> None:
         session.close()
 
 
+def _run_manual_active_topics_refresh() -> None:
+    """Admin «Обновить темы сейчас»: poll+cluster+filter then rebuild.
+
+    Ignores generation_hours so weekends still refresh Trends when an editor
+    clicks the button. Auto draft dispatch stays gated separately.
+    """
+    from common.active_topics_rebuild import (
+        consume_manual_active_topics_refresh,
+        run_active_topics_rebuild,
+    )
+    from worker_app.dedup.clustering import run_clustering_cycle
+    from worker_app.filter.pipeline import run_filter_cycle
+    from worker_app.ingestion.poller import poll_due_sources
+
+    session = new_session()
+    try:
+        if not consume_manual_active_topics_refresh(session):
+            return
+        session.commit()
+        # Stage toggles still apply; generation_hours does NOT.
+        if bool(get_setting(session, _STAGE_SETTING_KEYS["poll"], True)):
+            poll_stats = poll_due_sources(session)
+            if poll_stats:
+                logger.info("manual trends refresh poll: %s", poll_stats)
+        if bool(get_setting(session, _STAGE_SETTING_KEYS["cluster"], True)):
+            cluster_stats = run_clustering_cycle(session)
+            if cluster_stats.get("attached") or cluster_stats.get("created"):
+                logger.info("manual trends refresh cluster: %s", cluster_stats)
+        if bool(get_setting(session, _STAGE_SETTING_KEYS["filter"], True)):
+            filter_stats = run_filter_cycle(session)
+            if filter_stats:
+                logger.info("manual trends refresh filter: %s", filter_stats)
+        stats = run_active_topics_rebuild(session)
+        logger.info("manual trends refresh rebuild: %s", stats)
+    except Exception:
+        session.rollback()
+        logger.exception("manual active_topics refresh failed")
+    finally:
+        session.close()
+
+
 def _run_active_topics_tick() -> None:
     """Hourly Актуальная тема snapshot — every hour 24/7 in auto and manual.
 
@@ -246,6 +289,15 @@ def build_scheduler() -> BackgroundScheduler:
         "interval",
         hours=1,
         id="theunum_categories_sync",
+    )
+    # Manual «Обновить темы» flag from Admin/API → poll+rebuild within ~15s.
+    scheduler.add_job(
+        _run_manual_active_topics_refresh,
+        "interval",
+        seconds=15,
+        id="active_topics_manual_refresh",
+        max_instances=1,
+        coalesce=True,
     )
     # Актуальная тема: every hour 24/7 Europe/Minsk (auto + manual) so the
     # Trends list stays continuous outside business hours too.

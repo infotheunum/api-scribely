@@ -689,6 +689,10 @@ class ActiveTopicItemOut(BaseModel):
     source_count: int
     score: float
     headlines: list[str] = Field(default_factory=list)
+    # Newest material timestamp (fetched/published) for editor freshness.
+    newest_at: datetime | None = None
+    # When this snapshot card was built (may match list built_at after rebuild).
+    built_at: datetime | None = None
 
 
 class ActiveTopicsOut(BaseModel):
@@ -852,6 +856,8 @@ def integration_list_active_topics(
         mark_auto_rebuild_started(db)
         db.commit()
         background_tasks.add_task(_run_active_topics_rebuild_job)
+    from common.active_topics import snapshot_newest_at
+
     return ActiveTopicsOut(
         built_at=built_at,
         window_hours=window_hours,
@@ -864,6 +870,8 @@ def integration_list_active_topics(
                 source_count=row.source_count,
                 score=float(row.score),
                 headlines=list(row.headlines or []),
+                newest_at=snapshot_newest_at(row),
+                built_at=row.built_at,
             )
             for row in rows
         ],
@@ -899,12 +907,23 @@ def integration_rebuild_active_topics(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> ActiveTopicsRebuildStartedOut:
-    """Kick off rebuild asynchronously — Unum listens for webhook when ready."""
+    """Manual Trends refresh: worker polls RSS + clusters, then rebuilds.
+
+    Does not depend on generation hours — weekends still refresh when clicked.
+    """
+    from common.active_topics_rebuild import request_manual_active_topics_refresh
     from common.dispatch_mode import get_dispatch_mode
 
     mode = get_dispatch_mode(db).value
+    request_manual_active_topics_refresh(db)
+    db.commit()
+    # Fallback snapshot-only rebuild if worker is slow; worker path supersedes.
     background_tasks.add_task(_run_active_topics_rebuild_job)
-    return ActiveTopicsRebuildStartedOut(status="started", mode=mode)
+    return ActiveTopicsRebuildStartedOut(
+        status="started",
+        mode=mode,
+        message="active_topics_manual_refresh_queued",
+    )
 
 
 @router.post(

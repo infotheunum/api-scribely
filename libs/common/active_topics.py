@@ -954,6 +954,14 @@ def _finish_active_topic_snapshots(
                     "language": item.language,
                     "body_chars": len(item.body or ""),
                     "is_full_text": bool(item.is_full_text),
+                    "fetched_at": (
+                        item.fetched_at.isoformat() if item.fetched_at is not None else None
+                    ),
+                    "published_at": (
+                        item.published_at.isoformat()
+                        if item.published_at is not None
+                        else None
+                    ),
                 }
             )
             if item.title and item.title not in headlines:
@@ -1121,6 +1129,42 @@ def mark_auto_rebuild_started(db: Session, *, now: datetime | None = None) -> No
         moment.isoformat(),
         description="Last empty-Trends auto-rebuild kick (UTC ISO).",
     )
+
+
+def _parse_ref_timestamp(raw: object | None) -> datetime | None:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=UTC)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def snapshot_newest_at(row: ActiveTopicSnapshot) -> datetime | None:
+    """Newest material timestamp for editor UI (from member_refs).
+
+    Falls back to snapshot ``built_at`` when older cards lack per-item dates.
+    """
+    newest: datetime | None = None
+    for ref in row.member_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        for key in ("fetched_at", "published_at"):
+            ts = _parse_ref_timestamp(ref.get(key))
+            if ts is not None and (newest is None or ts > newest):
+                newest = ts
+    if newest is not None:
+        return newest
+    built = getattr(row, "built_at", None)
+    if isinstance(built, datetime):
+        return built if built.tzinfo is not None else built.replace(tzinfo=UTC)
+    return None
 
 
 def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTopicSnapshot]]:

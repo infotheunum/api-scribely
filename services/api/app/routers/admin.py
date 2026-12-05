@@ -884,6 +884,8 @@ class ActiveTopicItemOut(BaseModel):
     source_count: int
     score: float
     headlines: list[str] = Field(default_factory=list)
+    newest_at: datetime | None = None
+    built_at: datetime | None = None
 
 
 class ActiveTopicsOut(BaseModel):
@@ -908,6 +910,7 @@ def _active_topics_payload(
         list_active_topics,
         mark_auto_rebuild_started,
         should_auto_rebuild_empty_trends,
+        snapshot_newest_at,
     )
     from common.dispatch_mode import get_dispatch_mode
 
@@ -928,6 +931,8 @@ def _active_topics_payload(
                 source_count=row.source_count,
                 score=float(row.score),
                 headlines=list(row.headlines or []),
+                newest_at=snapshot_newest_at(row),
+                built_at=row.built_at,
             )
             for row in rows
         ],
@@ -967,10 +972,12 @@ def rebuild_active_topics(
     db: Session = Depends(get_db),
     user: User = Depends(require_role("admin")),
 ) -> ActiveTopicsRebuildStartedOut:
-    """Start rebuild in background; Unum gets realtime when snapshot is ready."""
+    """Manual Trends refresh: worker polls RSS then rebuilds (any day)."""
+    from common.active_topics_rebuild import request_manual_active_topics_refresh
     from common.dispatch_mode import get_dispatch_mode
 
     mode = get_dispatch_mode(db).value
+    request_manual_active_topics_refresh(db)
     background_tasks.add_task(_run_active_topics_rebuild_job)
     _audit(
         db,
@@ -978,9 +985,13 @@ def rebuild_active_topics(
         action="admin_update",
         entity_type="ActiveTopicSnapshot",
         entity_id="pipeline.active_topics",
-        details={"status": "started", "mode": mode},
+        details={"status": "started", "mode": mode, "manual_refresh": True},
     )
-    return ActiveTopicsRebuildStartedOut(status="started", mode=mode)
+    return ActiveTopicsRebuildStartedOut(
+        status="started",
+        mode=mode,
+        message="active_topics_manual_refresh_queued",
+    )
 
 
 @router.put("/pipeline/dispatch-pacing", response_model=DispatchPacingOut)
