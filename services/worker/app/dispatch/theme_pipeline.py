@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 
 import grpc
 from common.dispatch_mode import is_manual_dispatch
-from common.fulltext import fetch_full_text
 from common.generation_hours import effective_daily_limit, record_manual_burst_draft
 from common.grpc_client import build_rewrite_channel, rewrite_stub
 from common.integration_reasons import theme_editor_error_message
@@ -63,16 +62,30 @@ _PROCESS_STARTED_AT = datetime.now(UTC)
 
 
 def _resolve_theme_article_body(*, url: str, body: str, is_full_text: bool) -> tuple[str, bool]:
-    """Prefer stored full text; otherwise fetch the article page before rewrite."""
+    """Prefer stored full text; otherwise fetch the article page before rewrite.
+
+    Raises ValueError with stable codes when the page is withheld/incomplete so
+    we do not rewrite a paywall lede.
+    """
+    from common.fulltext import fetch_article
+    from common.source_quality import source_text_has_incomplete_markers
+
     text = (body or "").strip()
     if is_full_text and len(text) >= THEME_MIN_SOURCE_CHARS:
+        if source_text_has_incomplete_markers(text):
+            raise ValueError("theme_source_incomplete")
         return text, True
     if url.startswith("http"):
-        fetched = fetch_full_text(url)
-        if fetched:
-            fetched = fetched.strip()
-            if len(fetched) > len(text):
-                return fetched, True
+        fetched = fetch_article(url)
+        if fetched.withheld:
+            raise ValueError("theme_source_withheld")
+        if fetched.text:
+            fetched_text = fetched.text.strip()
+            if len(fetched_text) > len(text):
+                text = fetched_text
+                is_full_text = True
+    if source_text_has_incomplete_markers(text):
+        raise ValueError("theme_source_incomplete")
     return text, bool(is_full_text) and len(text) > 500
 
 
@@ -377,6 +390,9 @@ def _materialize_cluster_for_job(
 
 
 def _build_source_refs(cluster: NewsCluster) -> list[rewrite_pb2.SourceRef]:
+    from common.source_quality import SOURCE_REF_LIMIT, rank_raw_items
+
+    items = rank_raw_items(list(cluster.raw_items or []), limit=SOURCE_REF_LIMIT)
     return [
         rewrite_pb2.SourceRef(
             raw_item_id=str(item.id),
@@ -388,7 +404,7 @@ def _build_source_refs(cluster: NewsCluster) -> list[rewrite_pb2.SourceRef]:
             is_full_text=item.is_full_text,
             source_name=item.source.name if item.source else "",
         )
-        for item in cluster.raw_items
+        for item in items
     ]
 
 

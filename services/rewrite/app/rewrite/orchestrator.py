@@ -63,19 +63,7 @@ QUALITY_REQUIRED_NUMBER_LIMIT = 3
 CRITICAL_FACTS_BLOCK_KEY = "quality_gate.critical_facts_block"
 CRITICAL_FACTS_BLOCK_DEFAULT = True
 
-_INCOMPLETE_SOURCE_MARKERS = (
-    "read the full story",
-    "read more",
-    "continue reading",
-    "subscribe to continue",
-    "subscribers only",
-    "paywall",
-    "читать далее",
-    "читайте полностью",
-    "полный текст",
-    "для продолжения",
-    "оформите подписку",
-)
+# Markers live in common.source_quality — keep import for tests that patch here.
 
 
 def _quality_required_facts(facts_text: str) -> str:
@@ -135,11 +123,9 @@ class BodyLengthProfile:
 
 def source_looks_incomplete(sources_text: str) -> bool:
     """RSS excerpt / paywall stubs must not be treated as full articles."""
-    text = (sources_text or "").strip()
-    if is_sparse_source(len(text)):
-        return True
-    lowered = text.lower()
-    return any(marker in lowered for marker in _INCOMPLETE_SOURCE_MARKERS)
+    from common.source_quality import source_text_looks_incomplete
+
+    return source_text_looks_incomplete(sources_text)
 
 
 def _body_length_profile(

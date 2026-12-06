@@ -21,7 +21,7 @@ from common.sponsor_markers import text_looks_sponsored
 logger = logging.getLogger(__name__)
 
 
-def _group_source_chars(group: "_TopicGroup") -> int:
+def _group_source_chars(group: _TopicGroup) -> int:
     """Sum of stored RawItem bodies — skip headline-only RSS for Trends."""
     return sum(len((item.body or "").strip()) for item in group.items)
 
@@ -947,11 +947,9 @@ def _finish_active_topic_snapshots(
         seen: set[str] = set()
         member_refs: list[dict] = []
         headlines: list[str] = []
-        for item in sorted(
-            group.items,
-            key=lambda i: (1 if i.is_full_text else 0, len(i.body or "")),
-            reverse=True,
-        ):
+        from common.source_quality import raw_item_rank_key
+
+        for item in sorted(group.items, key=raw_item_rank_key, reverse=True):
             key = str(item.id)
             if key in seen:
                 continue
