@@ -299,7 +299,10 @@ def resolve_site_category_slug(
 
 
 def reconcile_draft_category_slugs(db: Session) -> dict[str, int]:
-    """Rewrite pending_category_slug on all drafts to canonical CMS slugs."""
+    """Rewrite pending_category_slug on drafts to canonical CMS slugs.
+
+    Also fills empty slug (theme accept-from-preview) from title/body hints.
+    """
     scanned = 0
     changed = 0
     for draft in db.scalars(select(Draft).where(Draft.pending_category_slug.is_not(None))).all():
@@ -314,6 +317,18 @@ def reconcile_draft_category_slugs(db: Session) -> dict[str, int]:
         if old != new:
             draft.pending_category_slug = new
             changed += 1
+    for draft in db.scalars(select(Draft).where(Draft.pending_category_slug.is_(None))).all():
+        scanned += 1
+        hint = " ".join(
+            part
+            for part in (draft.title_en, draft.body_en, draft.title_ru, draft.body_ru)
+            if part
+        )
+        if not hint.strip():
+            continue
+        new = resolve_site_category_slug(None, db=db, hint_text=hint)
+        draft.pending_category_slug = new
+        changed += 1
     return {"drafts_scanned": scanned, "drafts_changed": changed}
 
 

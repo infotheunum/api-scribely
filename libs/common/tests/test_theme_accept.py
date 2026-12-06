@@ -13,6 +13,21 @@ def test_theme_preview_has_body() -> None:
     assert not theme_preview_has_body(None)
 
 
+def test_preview_keeps_suggested_category_slug() -> None:
+    from common.theme_result_preview import preview_from_rewrite_payload
+
+    out = preview_from_rewrite_payload(
+        {
+            "title_ru": "T",
+            "body_ru": "body",
+            "suggested_category_slug": "cryptocurrency",
+            "seo_ru": {"slug": "noise"},
+        }
+    )
+    assert out["suggested_category_slug"] == "cryptocurrency"
+    assert "seo_ru" not in out
+
+
 def test_theme_job_can_accept_requires_body_not_cluster() -> None:
     base = dict(
         status="failed",

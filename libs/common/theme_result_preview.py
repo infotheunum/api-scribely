@@ -18,7 +18,13 @@ def preview_from_rewrite_payload(data: dict) -> dict:
     if not isinstance(data, dict):
         return {}
     out: dict[str, str] = {}
-    for key in ("title_en", "title_ru", "body_en", "body_ru"):
+    for key in (
+        "title_en",
+        "title_ru",
+        "body_en",
+        "body_ru",
+        "suggested_category_slug",
+    ):
         val = data.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
