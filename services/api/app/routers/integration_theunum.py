@@ -1032,6 +1032,20 @@ def integration_enqueue_theme_rewrite(
     if not topic.member_refs:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="active_topic_empty")
 
+    from common.rewrite_body_limits import (
+        THEME_MIN_SOURCE_CHARS,
+        theme_member_source_chars,
+        theme_sources_too_thin,
+    )
+
+    # Do not claim/queue headline-only RSS — nothing to rewrite from.
+    if theme_sources_too_thin(topic.member_refs):
+        got = theme_member_source_chars(topic.member_refs)
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"theme_sources_too_thin:{got}<{THEME_MIN_SOURCE_CHARS}",
+        )
+
     try:
         manual_model = resolve_manual_model(body.llm_model)
         effort = resolve_reasoning_effort(manual_model, body.reasoning_effort)
@@ -1133,6 +1147,19 @@ def integration_retry_theme_rewrite(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="active_topic_empty")
     if topic.status != ActiveTopicSnapshotStatus.PICKED:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="active_topic_not_picked")
+
+    from common.rewrite_body_limits import (
+        THEME_MIN_SOURCE_CHARS,
+        theme_member_source_chars,
+        theme_sources_too_thin,
+    )
+
+    if theme_sources_too_thin(topic.member_refs):
+        got = theme_member_source_chars(topic.member_refs)
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"theme_sources_too_thin:{got}<{THEME_MIN_SOURCE_CHARS}",
+        )
 
     clear_stale_in_flight_theme_jobs(db, topic.id)
     live = get_live_theme_job(db, topic.id)

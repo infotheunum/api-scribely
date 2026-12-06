@@ -15,9 +15,15 @@ from db.models import ActiveTopicSnapshot, NewsCluster, RawItem, ThemeRewriteJob
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, joinedload
 
+from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS, theme_member_source_chars
 from common.sponsor_markers import text_looks_sponsored
 
 logger = logging.getLogger(__name__)
+
+
+def _group_source_chars(group: "_TopicGroup") -> int:
+    """Sum of stored RawItem bodies — skip headline-only RSS for Trends."""
+    return sum(len((item.body or "").strip()) for item in group.items)
 
 
 def _raw_item_is_sponsored(item: RawItem) -> bool:
@@ -729,10 +735,14 @@ def build_active_topic_snapshots(
     scored: list[tuple[float, _TopicGroup]] = []
     skipped_picked = 0
     skipped_stale = 0
+    skipped_thin = 0
     for group in groups:
         material_count = len(group.items)
         source_count = len(group.source_ids)
         if material_count < min_materials or source_count < min_sources:
+            continue
+        if _group_source_chars(group) < THEME_MIN_SOURCE_CHARS:
+            skipped_thin += 1
             continue
         newest = _group_newest_at(group)
         # Drop stories whose freshest material is outside the lookback window.
@@ -810,6 +820,9 @@ def build_active_topic_snapshots(
             material_count = len(group.items)
             source_count = len(group.source_ids)
             if material_count < starve_min_m or source_count < starve_min_s:
+                continue
+            if _group_source_chars(group) < THEME_MIN_SOURCE_CHARS:
+                skipped_thin += 1
                 continue
             newest = _group_newest_at(group)
             if newest is None or newest < starve_since:
@@ -1013,6 +1026,8 @@ def _finish_active_topic_snapshots(
         if len(drafted) >= list_floor or len(drafted) >= 40:
             break
         if _snapshot_looks_sponsored(db, old):
+            continue
+        if theme_member_source_chars(old.member_refs) < THEME_MIN_SOURCE_CHARS:
             continue
         keys = member_claim_keys(old.member_refs, title=old.title)
         if not keys:
