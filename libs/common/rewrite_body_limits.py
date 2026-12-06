@@ -55,9 +55,10 @@ def theme_sources_too_thin(member_refs: list | None, *, min_chars: int | None = 
     floor = THEME_MIN_SOURCE_CHARS if min_chars is None else max(1, int(min_chars))
     return theme_member_source_chars(member_refs) < floor
 
-# Below this (article body only, not title wrapper): refuse rewrite.
-# Empty CoinDesk “live updates” RSS was hitting hard-min 500 → ~600 chars of water.
-MIN_REWRITABLE_SOURCE_BODY_CHARS = 280
+# Auto + theme + rewrite: same floor. Below this — quarantine / error, never LLM.
+# Sparse 500–900 band stays only as a defensive profile if thin slips past the gate;
+# production dispatch must not rewrite teasers into short “articles”.
+MIN_REWRITABLE_SOURCE_BODY_CHARS = THEME_MIN_SOURCE_CHARS
 
 
 def is_sparse_source(source_chars: int) -> bool:
@@ -65,7 +66,7 @@ def is_sparse_source(source_chars: int) -> bool:
 
 
 def is_unrewritable_source_body(body_chars: int) -> bool:
-    """True for headline-only / empty RSS — do not call the rewriter."""
+    """True when source body is under the shared 1000-char floor — do not rewrite."""
     return max(0, int(body_chars)) < MIN_REWRITABLE_SOURCE_BODY_CHARS
 
 

@@ -326,9 +326,12 @@ class RewriteServicer(rewrite_pb2_grpc.RewriteServiceServicer):
                     for s in request.context.sources
                 )
                 if is_unrewritable_source_body(body_chars):
+                    from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
+
                     raise RuntimeError(
-                        f"source too thin for rewrite ({body_chars} body chars); "
-                        "headline-only / empty RSS — need article text"
+                        f"source too thin for rewrite "
+                        f"({body_chars}<{THEME_MIN_SOURCE_CHARS} body chars); "
+                        "same floor as theme — need real article text, not RSS teaser"
                     )
                 force = _manual_llm_force(
                     getattr(request, "llm_model", "") or "",

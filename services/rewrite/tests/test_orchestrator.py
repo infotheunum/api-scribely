@@ -99,11 +99,16 @@ def test_body_length_profile_scales_with_source_volume(source_chars, expected, h
 
 
 def test_empty_body_is_unrewritable():
-    from common.rewrite_body_limits import is_unrewritable_source_body
+    from common.rewrite_body_limits import (
+        THEME_MIN_SOURCE_CHARS,
+        is_unrewritable_source_body,
+    )
 
     assert is_unrewritable_source_body(0) is True
     assert is_unrewritable_source_body(80) is True
-    assert is_unrewritable_source_body(280) is False
+    assert is_unrewritable_source_body(999) is True
+    assert is_unrewritable_source_body(THEME_MIN_SOURCE_CHARS) is False
+    assert is_unrewritable_source_body(280) is True  # old sparse floor; no longer rewriteable
 
 def test_body_length_profile_incomplete_flag_forces_sparse_even_on_long_text():
     profile = _body_length_profile("x" * 3000, incomplete=True)

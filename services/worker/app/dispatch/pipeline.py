@@ -354,13 +354,16 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
                     len((ref.excerpt_or_full_text or "").strip()) for ref in sources
                 )
                 if is_unrewritable_source_body(body_chars):
+                    from common.rewrite_body_limits import THEME_MIN_SOURCE_CHARS
+
                     _quarantine_cluster(
                         db,
                         cluster.id,
                         QuarantineReason.FACTUAL_VERIFICATION_FAILED,
                         (
-                            f"source too thin for rewrite ({body_chars} body chars); "
-                            "headline-only / empty RSS — need article text"
+                            f"source too thin for rewrite "
+                            f"({body_chars}<{THEME_MIN_SOURCE_CHARS} body chars); "
+                            "same floor as theme — need real article text, not RSS teaser"
                         ),
                     )
                     db.commit()
