@@ -176,11 +176,15 @@ class DraftDetail(DraftSummary):
     llm_prompt_tokens: int = 0
     llm_completion_tokens: int = 0
     llm_total_tokens: int = 0
+    reading_time_min_en: int = 0
+    reading_time_min_ru: int = 0
     prompt_version: PromptVersionOut | None
     sources: list[SourceRefOut]
 
     @classmethod
     def from_model(cls, draft: Draft) -> DraftDetail:
+        from common.reading_time import estimate_reading_time_min
+
         summary = DraftSummary.from_model(draft)
         translations = {
             item.get("title"): item.get("body_ru", "")
@@ -199,6 +203,13 @@ class DraftDetail(DraftSummary):
             )
             for item in (draft.cluster.raw_items if draft.cluster else [])
         ]
+        # Prefer stored values; fall back to live estimate for pre-migration rows.
+        reading_en = int(getattr(draft, "reading_time_min_en", 0) or 0)
+        reading_ru = int(getattr(draft, "reading_time_min_ru", 0) or 0)
+        if reading_en <= 0:
+            reading_en = estimate_reading_time_min(draft.body_en)
+        if reading_ru <= 0:
+            reading_ru = estimate_reading_time_min(draft.body_ru)
         return cls(
             **summary.model_dump(),
             body_en=normalize_body_paragraphs(draft.body_en or ""),
@@ -242,6 +253,8 @@ class DraftDetail(DraftSummary):
             llm_prompt_tokens=int(draft.llm_prompt_tokens or 0),
             llm_completion_tokens=int(draft.llm_completion_tokens or 0),
             llm_total_tokens=int(draft.llm_total_tokens or 0),
+            reading_time_min_en=reading_en,
+            reading_time_min_ru=reading_ru,
             prompt_version=(
                 PromptVersionOut(
                     id=str(draft.prompt_version.id),
@@ -356,6 +369,14 @@ def patch_draft(
     changes = body.model_dump(exclude={"version"}, exclude_unset=True)
     for field, value in changes.items():
         setattr(draft, field, value)
+    if any(field in {"body_en", "body_ru"} for field in changes):
+        from common.reading_time import reading_time_for_draft_bodies
+
+        en_min, ru_min = reading_time_for_draft_bodies(
+            body_en=draft.body_en, body_ru=draft.body_ru
+        )
+        draft.reading_time_min_en = en_min
+        draft.reading_time_min_ru = ru_min
     seo_related_prefixes = ("seo_", "og_", "focus_keyphrase_", "title_", "body_")
     if any(field.startswith(seo_related_prefixes) for field in changes):
         draft.seo_review_report = review_draft_seo(

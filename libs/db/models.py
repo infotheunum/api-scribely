@@ -319,6 +319,10 @@ class Draft(Base):
     pending_tags: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     pending_category_slug: Mapped[str | None] = mapped_column(String(255))
 
+    # Editorial «N min read» for Unum Article.readingTimeMin (words/200).
+    reading_time_min_en: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reading_time_min_ru: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

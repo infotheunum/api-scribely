@@ -139,6 +139,9 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
         db=db,
         hint_text=hint_text,
     )
+    from common.reading_time import reading_time_for_draft_bodies
+
+    en_min, ru_min = reading_time_for_draft_bodies(body_en=body_en, body_ru=body_ru)
 
     draft = Draft(
         cluster_id=cluster_id,
@@ -148,6 +151,8 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
         body_ru=body_ru,
         status=DraftStatus.DRAFTING,
         generation_mode=GenerationMode.MANUAL,
+        reading_time_min_en=en_min,
+        reading_time_min_ru=ru_min,
         generation_meta={
             "theme_job_id": str(job.id),
             "active_topic_id": str(job.active_topic_id) if job.active_topic_id else None,
