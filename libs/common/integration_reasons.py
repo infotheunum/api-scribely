@@ -157,9 +157,19 @@ def theme_editor_error_message(message: str, *, reason_code: str | None = None) 
     text = (message or "").strip()
     if text.startswith("Короткий текст"):
         return text[:500]
+    if text.startswith("В источниках слишком мало текста"):
+        return text[:500]
     # Opaque banner without parentheses → try to recover detail from raw tail.
     if text.startswith("Черновик не прошёл валидацию") and "(" in text:
         return text[:500]
+    thin = re.match(r"^theme_sources_too_thin:(\d+)<(\d+)\s*$", text)
+    if thin:
+        got, need = thin.group(1), thin.group(2)
+        return (
+            f"В источниках слишком мало текста ({got} < {need}). "
+            "Нужна оригинальная статья хотя бы ~1000 символов — "
+            "из заголовка/тизера черновик не пишем. Уберите тему."
+        )[:500]
     code = reason_code or resolve_integration_error_code(text)
     if code == REASON_REWRITE_BODY_TOO_SHORT or is_body_too_short_message(text):
         match = _BODY_LEN_RE.search(text)
