@@ -30,8 +30,30 @@ SPARSE_SOURCE_CHARS = 1000
 SPARSE_BODY_MIN_CHARS = 500
 SPARSE_TARGET_MIN = 500
 SPARSE_TARGET_MAX = 900
-# Theme multi-source cards: half of sparse band so short wires still clear.
-THEME_MIN_SOURCE_CHARS = max(500, SPARSE_SOURCE_CHARS // 2)
+# Theme Queue: refuse when stored source bodies are thinner than a real article.
+# RSS teasers of a few hundred chars are not enough to rewrite from — editors
+# should not see failed Queue cards for empty/headline-only materials.
+THEME_MIN_SOURCE_CHARS = 1000
+
+
+def theme_member_source_chars(member_refs: list | None) -> int:
+    """Sum of stored ``body_chars`` (or body length) across theme member refs."""
+    total = 0
+    for ref in member_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        if "body_chars" in ref and ref.get("body_chars") is not None:
+            total += max(0, int(ref["body_chars"]))
+            continue
+        body = ref.get("body")
+        if isinstance(body, str):
+            total += len(body.strip())
+    return total
+
+
+def theme_sources_too_thin(member_refs: list | None, *, min_chars: int | None = None) -> bool:
+    floor = THEME_MIN_SOURCE_CHARS if min_chars is None else max(1, int(min_chars))
+    return theme_member_source_chars(member_refs) < floor
 
 # Below this (article body only, not title wrapper): refuse rewrite.
 # Empty CoinDesk “live updates” RSS was hitting hard-min 500 → ~600 chars of water.
