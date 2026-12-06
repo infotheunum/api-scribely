@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import uuid
 import json
+import uuid
 from datetime import UTC, datetime
 
 from common.site_categories import resolve_site_category_slug
@@ -102,6 +102,13 @@ def apply_rewrite_content(
         editorial_topic=editorial_topic,
         hint_text=hint_text,
     )
+    from common.reading_time import reading_time_for_draft_bodies
+
+    en_min, ru_min = reading_time_for_draft_bodies(
+        body_en=content.body_en, body_ru=content.body_ru
+    )
+    draft.reading_time_min_en = en_min
+    draft.reading_time_min_ru = ru_min
 
     draft.sensitive_hold = False
     draft.compliance_notes = []
