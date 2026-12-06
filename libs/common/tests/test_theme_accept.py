@@ -28,6 +28,29 @@ def test_preview_keeps_suggested_category_slug() -> None:
     assert "seo_ru" not in out
 
 
+def test_llm_usage_from_theme_preview() -> None:
+    from common.theme_accept import llm_usage_from_theme_preview
+
+    prompt, completion, total, model, key = llm_usage_from_theme_preview(
+        {
+            "llm_prompt_tokens": 11129,
+            "llm_completion_tokens": 2051,
+            "llm_total_tokens": 13180,
+            "rewrite_llm_model": "gpt-4.1-mini-2025-04-14",
+            "rewrite_llm_key_alias": "openai",
+        },
+        fallback_model="gpt-4.1-mini",
+    )
+    assert (prompt, completion, total) == (11129, 2051, 13180)
+    assert model == "gpt-4.1-mini-2025-04-14"
+    assert key == "openai"
+    # Missing usage → zeros; model falls back to job.llm_model.
+    prompt, completion, total, model, key = llm_usage_from_theme_preview(
+        {"body_ru": "x"}, fallback_model="gpt-4.1-mini"
+    )
+    assert (prompt, completion, total, model, key) == (0, 0, 0, "gpt-4.1-mini", None)
+
+
 def test_theme_job_can_accept_requires_body_not_cluster() -> None:
     base = dict(
         status="failed",
