@@ -85,6 +85,78 @@ def test_poll_source_fetches_full_text_for_summary_only_tier1(clean_db, monkeypa
     assert raw_item.body == "the real full article"
 
 
+def test_poll_source_fetches_full_text_for_short_tier2(clean_db, monkeypatch):
+    source = _make_source(clean_db, tier=SourceTier.TIER_2)
+    entries = [
+        ParsedEntry(
+            external_id="guid-t2",
+            url="https://example.com/t2",
+            title="T2",
+            summary="teaser only",
+            published_at=None,
+        )
+    ]
+    monkeypatch.setattr("worker_app.ingestion.poller.fetch_feed_entries", lambda *a, **kw: entries)
+    monkeypatch.setattr(
+        "worker_app.ingestion.poller.fetch_article",
+        lambda *a, **kw: ArticleFetch(text="tier2 full article body " * 20),
+    )
+    poll_source(clean_db, source)
+    raw_item = clean_db.query(RawItem).one()
+    assert raw_item.is_full_text is True
+    assert "tier2 full" in raw_item.body
+
+
+def test_poll_source_skip_rss_body_requires_fetch(clean_db, monkeypatch):
+    source = _make_source(
+        clean_db,
+        tier=SourceTier.TIER_3,
+        config={"skip_rss_body": True},
+    )
+    entries = [
+        ParsedEntry(
+            external_id="guid-skip",
+            url="https://example.com/skip",
+            title="Skip RSS",
+            summary="y" * 2000,
+            published_at=None,
+        )
+    ]
+    monkeypatch.setattr("worker_app.ingestion.poller.fetch_feed_entries", lambda *a, **kw: entries)
+    monkeypatch.setattr(
+        "worker_app.ingestion.poller.fetch_article",
+        lambda *a, **kw: ArticleFetch(text="from html only"),
+    )
+    poll_source(clean_db, source)
+    assert clean_db.query(RawItem).one().body == "from html only"
+
+
+def test_poll_source_long_rss_skips_fetch(clean_db, monkeypatch):
+    source = _make_source(clean_db, tier=SourceTier.TIER_2)
+    long_body = "L" * 1500
+    entries = [
+        ParsedEntry(
+            external_id="guid-long",
+            url="https://example.com/long",
+            title="Long",
+            summary=long_body,
+            published_at=None,
+        )
+    ]
+    calls: list[str] = []
+
+    def _fetch(url, **kwargs):
+        calls.append(url)
+        return ArticleFetch(text="should not use")
+
+    monkeypatch.setattr("worker_app.ingestion.poller.fetch_feed_entries", lambda *a, **kw: entries)
+    monkeypatch.setattr("worker_app.ingestion.poller.fetch_article", _fetch)
+    poll_source(clean_db, source)
+    assert calls == []
+    assert clean_db.query(RawItem).one().body == long_body
+    assert clean_db.query(RawItem).one().is_full_text is False
+
+
 def test_poll_source_records_failure_and_trips_breaker(clean_db, monkeypatch):
     source = _make_source(clean_db)
 

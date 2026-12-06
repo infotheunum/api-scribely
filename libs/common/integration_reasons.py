@@ -170,6 +170,18 @@ def theme_editor_error_message(message: str, *, reason_code: str | None = None) 
             "Нужна оригинальная статья хотя бы ~1000 символов — "
             "из заголовка/тизера черновик не пишем. Уберите тему."
         )[:500]
+    if text in {"theme_source_withheld", "theme_source_incomplete"} or text.startswith(
+        "theme_source_"
+    ):
+        if "withheld" in text:
+            return (
+                "Источник за paywall / без полного текста. "
+                "Из lede черновик не пишем — уберите тему."
+            )[:500]
+        return (
+            "Источник похож на обрезок (continue reading / подписка). "
+            "Полную статью не получили — уберите тему."
+        )[:500]
     code = reason_code or resolve_integration_error_code(text)
     if code == REASON_REWRITE_BODY_TOO_SHORT or is_body_too_short_message(text):
         match = _BODY_LEN_RE.search(text)
