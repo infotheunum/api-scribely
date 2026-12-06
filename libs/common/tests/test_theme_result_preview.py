@@ -10,11 +10,16 @@ def test_preview_from_rewrite_payload_keeps_public_fields_only():
         {
             "title_ru": " Заголовок ",
             "body_ru": "Текст",
+            "suggested_category_slug": " cryptocurrency ",
             "seo_ru": {"slug": "x"},
             "tags": [{"slug": "a"}],
         }
     )
-    assert preview == {"title_ru": "Заголовок", "body_ru": "Текст"}
+    assert preview == {
+        "title_ru": "Заголовок",
+        "body_ru": "Текст",
+        "suggested_category_slug": "cryptocurrency",
+    }
 
 
 def test_preview_from_grpc_trailing_metadata():

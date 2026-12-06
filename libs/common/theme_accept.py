@@ -19,6 +19,7 @@ from db.models import Draft, DraftRevision, NewsCluster, ThemeRewriteJob
 from sqlalchemy.orm import Session
 
 from common.integration_reasons import resolve_theme_job_reason
+from common.site_categories import resolve_site_category_slug
 from common.theme_chrome_fp import is_dismissed_theme_job_error
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,16 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
     trace_id = (job.trace_id or "").strip() or f"theme-accept-{job.id}"
     cluster_id = _ensure_cluster_for_accept(db, job, trace_id=trace_id)
 
+    suggested = _preview_str(preview, "suggested_category_slug")
+    hint_text = " ".join(
+        part for part in (title_en, body_en, title_ru, body_ru, suggested, job.title or "") if part
+    )
+    category_slug = resolve_site_category_slug(
+        suggested or None,
+        db=db,
+        hint_text=hint_text,
+    )
+
     draft = Draft(
         cluster_id=cluster_id,
         title_en=title_en,
@@ -148,6 +159,7 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
         },
         trace_id=trace_id,
         rewrite_llm_model=job.llm_model,
+        pending_category_slug=category_slug,
         seo_title_en=title_en or None,
         seo_title_ru=title_ru or None,
         slug_en=slug,
