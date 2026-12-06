@@ -98,6 +98,18 @@ def test_schema_accepts_body_over_soft_max():
     assert len(result.body_en) > BODY_SOFT_MAX_CHARS
 
 
+def test_schema_accepts_more_than_six_paragraphs():
+    """Paragraph count is advisory — do not reject usable theme drafts."""
+    chunk = ("факт про рынок и цифры. " * 20).strip()
+    body = "\n\n".join(f"{i + 1}. {chunk}" for i in range(8))
+    assert len(body) >= BODY_MIN_CHARS
+    result = RewriteResultSchema.model_validate(
+        _base_payload(body_en=body, body_ru=body),
+        context={"locales": ["en", "ru"]},
+    )
+    assert result.body_ru.count("\n\n") >= 6
+
+
 def test_schema_rejects_body_below_hard_min():
     import pytest
     from pydantic import ValidationError
