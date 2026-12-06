@@ -81,6 +81,28 @@ def _preview_str(preview: dict, key: str) -> str:
     return val.strip() if isinstance(val, str) else ""
 
 
+def _preview_int(preview: dict, key: str) -> int:
+    raw = preview.get(key)
+    try:
+        return max(0, int(raw))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def llm_usage_from_theme_preview(
+    preview: dict, *, fallback_model: str | None = None
+) -> tuple[int, int, int, str | None, str | None]:
+    """Extract Draft LLM columns from theme result_preview (accept path)."""
+    prompt = _preview_int(preview, "llm_prompt_tokens")
+    completion = _preview_int(preview, "llm_completion_tokens")
+    total = _preview_int(preview, "llm_total_tokens") or (
+        prompt + completion if prompt or completion else 0
+    )
+    model = _preview_str(preview, "rewrite_llm_model") or fallback_model
+    key_alias = _preview_str(preview, "rewrite_llm_key_alias") or None
+    return prompt, completion, total, model, key_alias
+
+
 def _slug_from_title(title: str) -> str | None:
     raw = title.strip().lower()
     if not raw:
@@ -143,6 +165,10 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
 
     en_min, ru_min = reading_time_for_draft_bodies(body_en=body_en, body_ru=body_ru)
 
+    prompt_tokens, completion_tokens, total_tokens, preview_model, preview_key = (
+        llm_usage_from_theme_preview(preview, fallback_model=job.llm_model)
+    )
+
     draft = Draft(
         cluster_id=cluster_id,
         title_en=title_en,
@@ -157,13 +183,17 @@ def accept_failed_theme_preview(db: Session, job: ThemeRewriteJob) -> ThemeRewri
             "theme_job_id": str(job.id),
             "active_topic_id": str(job.active_topic_id) if job.active_topic_id else None,
             "angle": job.angle,
-            "llm_model": job.llm_model,
+            "llm_model": preview_model or job.llm_model,
             "reasoning_effort": job.reasoning_effort,
             "accepted_from_preview": True,
             "accepted_reason_code": reason,
         },
         trace_id=trace_id,
-        rewrite_llm_model=job.llm_model,
+        rewrite_llm_model=preview_model,
+        rewrite_llm_key_alias=preview_key,
+        llm_prompt_tokens=prompt_tokens,
+        llm_completion_tokens=completion_tokens,
+        llm_total_tokens=total_tokens,
         pending_category_slug=category_slug,
         seo_title_en=title_en or None,
         seo_title_ru=title_ru or None,

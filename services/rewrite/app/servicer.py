@@ -47,11 +47,29 @@ def _persist_theme_job_preview(db, theme_job_id: str, preview: dict | None) -> N
         return
     job.result_preview = preview
     try:
+        # Failed theme rewrite still spent tokens — count them once here
+        # (success path records via worker draft_apply).
+        prompt = int(preview.get("llm_prompt_tokens") or 0)
+        completion = int(preview.get("llm_completion_tokens") or 0)
+        total = int(preview.get("llm_total_tokens") or 0) or (prompt + completion)
+        if total > 0:
+            from common.llm_token_totals import record_token_usage
+
+            record_token_usage(
+                db,
+                TokenUsage(
+                    prompt_tokens=max(0, prompt),
+                    completion_tokens=max(0, completion),
+                    total_tokens=max(0, total),
+                ),
+                calls=1,
+            )
         db.commit()
         logger.info(
-            "theme_job result_preview saved id=%s keys=%s",
+            "theme_job result_preview saved id=%s keys=%s tokens=%s",
             job_id,
             sorted(preview.keys()),
+            total,
         )
     except Exception:
         db.rollback()
