@@ -195,6 +195,9 @@ def _release_candidate(cluster_id: uuid.UUID) -> None:
 
 
 def _build_source_refs(cluster: NewsCluster) -> list[rewrite_pb2.SourceRef]:
+    from common.source_quality import SOURCE_REF_LIMIT, rank_raw_items
+
+    items = rank_raw_items(list(cluster.raw_items or []), limit=SOURCE_REF_LIMIT)
     return [
         rewrite_pb2.SourceRef(
             raw_item_id=str(item.id),
@@ -208,7 +211,7 @@ def _build_source_refs(cluster: NewsCluster) -> list[rewrite_pb2.SourceRef]:
             is_full_text=item.is_full_text,
             source_name=item.source.name,
         )
-        for item in cluster.raw_items
+        for item in items
     ]
 
 
@@ -363,6 +366,31 @@ def run_dispatch_cycle(db: Session, *, settings: WorkerSettings | None = None) -
                     db.commit()
                     logger.info(
                         "cluster %s quarantined: source_too_thin body_chars=%s",
+                        cluster.id,
+                        body_chars,
+                    )
+                    continue
+                from common.source_quality import source_text_has_incomplete_markers
+
+                combined = "\n\n".join(
+                    (ref.excerpt_or_full_text or "").strip()
+                    for ref in sources
+                    if ref.excerpt_or_full_text
+                )
+                # Marker-only: sparse short wires still use reduced rewrite floor.
+                if source_text_has_incomplete_markers(combined):
+                    _quarantine_cluster(
+                        db,
+                        cluster.id,
+                        QuarantineReason.FACTUAL_VERIFICATION_FAILED,
+                        (
+                            f"source incomplete / paywall-like excerpt "
+                            f"({body_chars} body chars); refuse rewrite from lede"
+                        ),
+                    )
+                    db.commit()
+                    logger.info(
+                        "cluster %s quarantined: source_incomplete body_chars=%s",
                         cluster.id,
                         body_chars,
                     )

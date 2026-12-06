@@ -4,8 +4,9 @@ import logging
 from datetime import UTC, datetime
 
 from common.fulltext import fetch_article, is_video_page_url
+from common.source_quality import should_fetch_article, source_config_bool
 from common.tracing import new_trace_id
-from db.enums import SourceTier, SourceType
+from db.enums import SourceType
 from db.models import RawItem, Source
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -100,16 +101,26 @@ def poll_source(db: Session, source: Source) -> int:
                 skipped_stale += 1
                 continue
 
-            body = entry.summary
+            cfg = source.config if isinstance(source.config, dict) else {}
+            body = "" if source_config_bool(cfg, "skip_rss_body") else (entry.summary or "")
             is_full_text = False
-            if source.tier == SourceTier.TIER_1 and entry.looks_summary_only:
-                fetched = fetch_article(entry.url, user_agent=source.config.get("user_agent"))
+            # Fulltext for every tier when RSS is short/summary — not TIER_1 only.
+            if should_fetch_article(
+                summary=entry.summary,
+                looks_summary_only=entry.looks_summary_only,
+                config=cfg,
+            ):
+                fetched = fetch_article(entry.url, user_agent=cfg.get("user_agent"))
                 if fetched.withheld:
                     skipped_withheld += 1
                     continue
                 if fetched.text:
                     body = fetched.text
                     is_full_text = True
+                elif source_config_bool(cfg, "skip_rss_body"):
+                    # Must not store empty RSS when feed body is intentionally ignored.
+                    skipped_withheld += 1
+                    continue
 
             db.add(
                 RawItem(
