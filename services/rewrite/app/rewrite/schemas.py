@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from common.rewrite_body_format import normalize_body_paragraphs, paragraph_count
+from common.rewrite_body_format import normalize_body_paragraphs
 from common.rewrite_body_limits import BODY_MIN_CHARS, SPARSE_BODY_MIN_CHARS
 from common.rewrite_output_locales import DEFAULT_OUTPUT_LOCALES, locale_enabled
 from common.ru_copy_cleanup import normalize_ru_copy_cleanup
@@ -167,6 +167,8 @@ class RewriteResultSchema(BaseModel):
         body_min_chars = _body_min_chars(info)
         bodies: list[tuple[str, str]] = []
         if locale_enabled(locales, "en"):
+            # Keep blank-line shape; do NOT hard-fail on paragraph count —
+            # theme Queue was rejecting usable drafts for 7–8 fact blocks.
             self.body_en = normalize_body_paragraphs(self.body_en, expected=None)
             bodies.append(("body_en", self.body_en))
             if len(self.title_en.strip()) < 10:
@@ -188,12 +190,6 @@ class RewriteResultSchema(BaseModel):
             self.seo_ru = SeoPackSchema()
 
         for field_name, body in bodies:
-            count = paragraph_count(body)
-            if not 1 <= count <= 6:
-                raise ValueError(
-                    f"{field_name} must have 1 to 6 paragraphs "
-                    f"(got {count})"
-                )
             length = len(body)
             if length < body_min_chars:
                 raise ValueError(
