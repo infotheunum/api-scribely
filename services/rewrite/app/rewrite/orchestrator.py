@@ -44,12 +44,34 @@ class RewriteRejectedError(RuntimeError):
     """One-shot rewrite produced text that failed validation / quality gate.
 
     ``preview`` is the raw or validated title/body so editors can read what the
-    model wrote even when the draft is not accepted.
+    model wrote even when the draft is not accepted. Usage fields travel with
+    the preview so theme accept-from-preview can fill Draft token columns.
     """
 
-    def __init__(self, message: str, *, preview: dict | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        preview: dict | None = None,
+        token_usage: TokenUsage | None = None,
+        model: str | None = None,
+        key_alias: str | None = None,
+    ):
         super().__init__(message)
-        self.preview = preview or {}
+        from common.theme_result_preview import attach_llm_usage_to_preview
+
+        usage = token_usage or TokenUsage()
+        self.preview = attach_llm_usage_to_preview(
+            preview or {},
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            total_tokens=usage.total_tokens,
+            model=model,
+            key_alias=key_alias,
+        )
+        self.token_usage = usage
+        self.model = model
+        self.key_alias = key_alias
 
 
 # One LLM rewrite pass only. Short body / validation / quality fail → surface to
@@ -436,13 +458,16 @@ def rewrite_cluster(
                 review_report["quality_gate_mode"] = "critical_facts_block"
             else:
                 review_report["quality_gate_mode"] = "advisory"
+            if quality_usage is not None:
+                token_usage += quality_usage
             if not approved and (gate_strict or critical_facts_block):
                 raise RewriteRejectedError(
                     "quality gate failed: " + "; ".join(issues[:8]),
                     preview=preview_from_rewrite_payload(result.model_dump()),
+                    token_usage=token_usage,
+                    model=model,
+                    key_alias=key_alias,
                 )
-            if quality_usage is not None:
-                token_usage += quality_usage
             # Surface advisory failures as draft flags for Unum / Scribely queue.
             banned_findings = (
                 ((review_report.get("filters") or {}).get("banned") or {}).get("findings")
@@ -464,6 +489,9 @@ def rewrite_cluster(
             raise RewriteRejectedError(
                 f"RewriteCluster failed after {attempts_used} attempts: {exc}",
                 preview=preview_from_rewrite_payload(data),
+                token_usage=token_usage,
+                model=model,
+                key_alias=key_alias,
             ) from exc
         except (ValueError, KeyError) as exc:
             logger.warning("rewrite one-shot failed: %s", exc)
