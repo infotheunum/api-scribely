@@ -9,7 +9,11 @@ from common.rewrite_body_limits import (
 
 
 def test_theme_min_source_floor_is_one_thousand() -> None:
+    from common.rewrite_body_limits import MIN_REWRITABLE_SOURCE_BODY_CHARS
+
     assert THEME_MIN_SOURCE_CHARS == 1000
+    # Auto dispatch / rewrite servicer use the same floor as theme (no sparse teasers).
+    assert MIN_REWRITABLE_SOURCE_BODY_CHARS == THEME_MIN_SOURCE_CHARS
 
 
 def test_theme_member_source_chars_sums_body_chars() -> None:
