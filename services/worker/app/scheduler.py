@@ -153,7 +153,11 @@ def _run_compliance_tick() -> None:
 
 
 def _run_dispatch_tick() -> None:
-    """Keep slow LLM calls independent from RSS polling and classification."""
+    """Keep slow LLM calls independent from RSS polling and classification.
+
+    Auto dispatch stays behind generation hours. Manual theme-rewrite Queue
+    runs whenever editors enqueued jobs — weekends included.
+    """
     from common.dispatch_mode import is_auto_dispatch, is_manual_dispatch
     from worker_app.dispatch.pipeline import run_dispatch_cycle
     from worker_app.dispatch.theme_pipeline import run_theme_rewrite_cycle
@@ -161,15 +165,17 @@ def _run_dispatch_tick() -> None:
     _heartbeat()
     session = new_session()
     try:
-        if _stage_enabled(session, "dispatch"):
-            if is_auto_dispatch(session):
-                stats = run_dispatch_cycle(session)
-                if stats.get("dispatched") or stats.get("failed"):
-                    logger.info("dispatch tick: %s", stats)
-            elif is_manual_dispatch(session):
-                stats = run_theme_rewrite_cycle(session)
-                if stats.get("dispatched") or stats.get("failed"):
-                    logger.info("theme rewrite tick: %s", stats)
+        dispatch_toggle = bool(get_setting(session, _STAGE_SETTING_KEYS["dispatch"], True))
+        if not dispatch_toggle:
+            return
+        if is_manual_dispatch(session):
+            stats = run_theme_rewrite_cycle(session)
+            if stats.get("dispatched") or stats.get("failed") or stats.get("cleared_stale"):
+                logger.info("theme rewrite tick: %s", stats)
+        elif is_auto_dispatch(session) and generation_allowed(session):
+            stats = run_dispatch_cycle(session)
+            if stats.get("dispatched") or stats.get("failed"):
+                logger.info("dispatch tick: %s", stats)
     except Exception:
         logger.exception("dispatch tick failed unexpectedly")
     finally:

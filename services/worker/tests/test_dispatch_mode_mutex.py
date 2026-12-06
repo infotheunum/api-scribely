@@ -84,3 +84,45 @@ def test_auto_mode_still_runs_hourly_active_topics_rebuild(clean_db):
     ):
         _run_active_topics_tick()
     rebuild.assert_called_once_with(clean_db)
+
+
+def test_manual_theme_rewrite_runs_outside_generation_hours(clean_db, monkeypatch):
+    """Queued Admin jobs must process on weekends / outside hours."""
+    from worker_app.scheduler import _run_dispatch_tick
+
+    set_dispatch_mode(clean_db, DispatchMode.MANUAL)
+    clean_db.commit()
+    monkeypatch.setattr(
+        "worker_app.scheduler.generation_allowed",
+        lambda _session: False,
+    )
+    with (
+        patch("worker_app.scheduler.new_session", return_value=clean_db),
+        patch(
+            "worker_app.dispatch.theme_pipeline.run_theme_rewrite_cycle",
+            return_value={"dispatched": 1, "failed": 0},
+        ) as theme,
+        patch("worker_app.dispatch.pipeline.run_dispatch_cycle") as auto,
+    ):
+        _run_dispatch_tick()
+    theme.assert_called_once_with(clean_db)
+    auto.assert_not_called()
+
+
+def test_auto_dispatch_still_gated_outside_hours(clean_db, monkeypatch):
+    from worker_app.scheduler import _run_dispatch_tick
+
+    set_dispatch_mode(clean_db, DispatchMode.AUTO)
+    clean_db.commit()
+    monkeypatch.setattr(
+        "worker_app.scheduler.generation_allowed",
+        lambda _session: False,
+    )
+    with (
+        patch("worker_app.scheduler.new_session", return_value=clean_db),
+        patch("worker_app.dispatch.pipeline.run_dispatch_cycle") as auto,
+        patch("worker_app.dispatch.theme_pipeline.run_theme_rewrite_cycle") as theme,
+    ):
+        _run_dispatch_tick()
+    auto.assert_not_called()
+    theme.assert_not_called()
