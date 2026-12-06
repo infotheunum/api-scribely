@@ -8,8 +8,6 @@ import re
 from common.text_spaces import normalize_plain_spaces
 
 EXPECTED_PARAGRAPH_COUNT = 3
-# Soft editorial hint only (style guide). Schema MUST NOT reject on count.
-MAX_PARAGRAPH_COUNT = 6
 
 _PARA_BREAK = re.compile(r"\n\s*\n+")
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")

@@ -193,7 +193,7 @@ def _output_schema_hint(locales: list[str], profile: BodyLengthProfile) -> str:
         lines.append(
             f'  "title_en": "...", "body_en": "... (цель {profile.target_min}-'
             f'{profile.target_max}, '
-            f'min {profile.hard_min}, 1–6 абзацев по фактам)",'
+            f'min {profile.hard_min}, абзацы по фактам через \\n\\n без потолка)",'
         )
         lines.append('  "title_en_variants": ["...", "..."],')
         lines.append(
@@ -211,7 +211,7 @@ def _output_schema_hint(locales: list[str], profile: BodyLengthProfile) -> str:
         lines.append(
             f'  "title_ru": "...", "body_ru": "... (цель {profile.target_min}-'
             f'{profile.target_max}, '
-            f'min {profile.hard_min}, 1–6 абзацев по фактам)",'
+            f'min {profile.hard_min}, абзацы по фактам через \\n\\n без потолка)",'
         )
         lines.append('  "title_ru_variants": ["...", "..."],')
         lines.append(
@@ -249,13 +249,13 @@ def _body_length_rule(locales: list[str], profile: BodyLengthProfile) -> str:
         parts.append(
             f"- body_en: цель {profile.target_min}–{profile.target_max}, "
             f"hard-min {profile.hard_min} (свыше {BODY_SOFT_MAX_CHARS} ок), "
-            "1–6 абзацев по количеству смысловых блоков через \\n\\n"
+            "абзацы по смысловым блокам через \\n\\n — без лимита «не больше N»"
         )
     if locale_enabled(locales, "ru"):
         parts.append(
             f"- body_ru: цель {profile.target_min}–{profile.target_max}, "
             f"hard-min {profile.hard_min} (свыше {BODY_SOFT_MAX_CHARS} ок), "
-            "1–6 абзацев по количеству смысловых блоков через \\n\\n"
+            "абзацы по смысловым блокам через \\n\\n — без лимита «не больше N»"
         )
     if not parts:
         return BODY_LENGTH_RULE
