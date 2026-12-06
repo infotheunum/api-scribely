@@ -572,6 +572,7 @@ default_freshness=today&default_max_age_hours=&default_limit=100
 | Источники | `sources[]`: `{ title, url, language, source_name, body, is_full_text }` — `body` = текст с ingestion (часто RSS-excerpt при `is_full_text=false`); `url`/`attribution_urls` без изменений |
 | Прочее | `attribution_urls[]`, `handoff_note`, `rewrite_llm_model`, `rewrite_llm_key_alias` (`qwen`/`openai`/`anthropic`), `topic`, `assignee_user_id` |
 | Токены LLM (на статью) | `llm_prompt_tokens`, `llm_completion_tokens`, `llm_total_tokens` — сумма enrich+rewrite последнего цикла |
+| Время чтения | `reading_time_min_en`, `reading_time_min_ru` — целые минуты (~200 wpm); Unum кладёт в `Article.readingTimeMin` при promote |
 
 **Формат текста:**
 
