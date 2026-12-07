@@ -1181,6 +1181,44 @@ def snapshot_newest_at(row: ActiveTopicSnapshot) -> datetime | None:
     return None
 
 
+def _source_label_from_url(url: str) -> str:
+    host = (urlparse(url).hostname or "").strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def snapshot_sources(row: ActiveTopicSnapshot) -> list[dict[str, str | None]]:
+    """Unique RSS outlets used in the topic card (for Trends table).
+
+    Dedupes by ``source_id`` when present, else by source name / article URL host.
+    """
+    out: list[dict[str, str | None]] = []
+    seen: set[str] = set()
+    for ref in row.member_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        name = str(ref.get("source_name") or "").strip()
+        url = str(ref.get("url") or "").strip()
+        source_id = ref.get("source_id")
+        source_id_s = str(source_id).strip() if source_id else ""
+        label = name or _source_label_from_url(url)
+        if not label and not url:
+            continue
+        key = source_id_s or label.lower() or url
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "name": label or "source",
+                "url": url or None,
+                "source_id": source_id_s or None,
+            }
+        )
+    return out
+
+
 def list_active_topics(db: Session) -> tuple[datetime | None, int, list[ActiveTopicSnapshot]]:
     """ACTIVE cards for editors — also hide ones that overlap already-taken work.
 
