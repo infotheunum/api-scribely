@@ -77,8 +77,9 @@ LAST_AUTO_REBUILD_AT_KEY = "dispatch.active_topics_last_auto_rebuild_at"
 # Rolling lookback: midday/quiet RSS hours rarely yield 8 multi-source cards
 # in 3h — 6h keeps Trends usable while recency boost still prefers fresher.
 DEFAULT_WINDOW_HOURS = 6
-DEFAULT_MIN_MATERIALS = 3
-DEFAULT_MIN_SOURCES = 2
+# One solid article (≥ THEME_MIN_SOURCE_CHARS) is enough for Trends / Queue.
+DEFAULT_MIN_MATERIALS = 1
+DEFAULT_MIN_SOURCES = 1
 DEFAULT_MERGE_THRESHOLD = 0.78
 DEFAULT_PICK_RETENTION_HOURS = 48
 # Keep prior ACTIVE up to this age when the new build is sparse.
@@ -88,7 +89,7 @@ DEFAULT_LIST_FLOOR = 8
 # When the normal window is empty OR below list_floor, widen once so Trends
 # is not thin after editors claim cards or during quiet news hours.
 STARVATION_WINDOW_HOURS = 18
-STARVATION_MIN_MATERIALS = 2
+STARVATION_MIN_MATERIALS = 1
 STARVATION_MIN_SOURCES = 1
 # Weight of freshness vs volume so hourly rebuild prefers newer stories
 # (must outweigh a +1 source gap across the lookback window).
