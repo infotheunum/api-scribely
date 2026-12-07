@@ -682,6 +682,12 @@ class DispatchModeIn(BaseModel):
     mode: str
 
 
+class ActiveTopicSourceOut(BaseModel):
+    name: str
+    url: str | None = None
+    source_id: str | None = None
+
+
 class ActiveTopicItemOut(BaseModel):
     id: str
     title: str
@@ -689,6 +695,8 @@ class ActiveTopicItemOut(BaseModel):
     source_count: int
     score: float
     headlines: list[str] = Field(default_factory=list)
+    # Unique outlets from member_refs (name + article URL) for Trends UI.
+    sources: list[ActiveTopicSourceOut] = Field(default_factory=list)
     # Newest material timestamp (fetched/published) for editor freshness.
     newest_at: datetime | None = None
     # When this snapshot card was built (may match list built_at after rebuild).
@@ -856,7 +864,7 @@ def integration_list_active_topics(
         mark_auto_rebuild_started(db)
         db.commit()
         background_tasks.add_task(_run_active_topics_rebuild_job)
-    from common.active_topics import snapshot_newest_at
+    from common.active_topics import snapshot_newest_at, snapshot_sources
 
     return ActiveTopicsOut(
         built_at=built_at,
@@ -870,6 +878,9 @@ def integration_list_active_topics(
                 source_count=row.source_count,
                 score=float(row.score),
                 headlines=list(row.headlines or []),
+                sources=[
+                    ActiveTopicSourceOut(**src) for src in snapshot_sources(row)
+                ],
                 newest_at=snapshot_newest_at(row),
                 built_at=row.built_at,
             )
