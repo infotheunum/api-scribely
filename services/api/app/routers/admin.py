@@ -877,6 +877,12 @@ def get_dispatch_pacing(db: Session = Depends(get_db)) -> DispatchPacingOut:
     return DispatchPacingOut(**_dispatch_pacing_payload(db))
 
 
+class ActiveTopicSourceOut(BaseModel):
+    name: str
+    url: str | None = None
+    source_id: str | None = None
+
+
 class ActiveTopicItemOut(BaseModel):
     id: str
     title: str
@@ -884,6 +890,7 @@ class ActiveTopicItemOut(BaseModel):
     source_count: int
     score: float
     headlines: list[str] = Field(default_factory=list)
+    sources: list[ActiveTopicSourceOut] = Field(default_factory=list)
     newest_at: datetime | None = None
     built_at: datetime | None = None
 
@@ -911,6 +918,7 @@ def _active_topics_payload(
         mark_auto_rebuild_started,
         should_auto_rebuild_empty_trends,
         snapshot_newest_at,
+        snapshot_sources,
     )
     from common.dispatch_mode import get_dispatch_mode
 
@@ -931,6 +939,9 @@ def _active_topics_payload(
                 source_count=row.source_count,
                 score=float(row.score),
                 headlines=list(row.headlines or []),
+                sources=[
+                    ActiveTopicSourceOut(**src) for src in snapshot_sources(row)
+                ],
                 newest_at=snapshot_newest_at(row),
                 built_at=row.built_at,
             )
