@@ -1189,9 +1189,10 @@ def _source_label_from_url(url: str) -> str:
 
 
 def snapshot_sources(row: ActiveTopicSnapshot) -> list[dict[str, str | None]]:
-    """Unique RSS outlets used in the topic card (for Trends table).
+    """Concrete article links for the Trends «Источники» column.
 
-    Dedupes by ``source_id`` when present, else by source name / article URL host.
+    One row per unique article URL (not per outlet): ``name`` is the RSS outlet,
+    ``url`` is the material link editors open, ``title`` is the original headline.
     """
     out: list[dict[str, str | None]] = []
     seen: set[str] = set()
@@ -1200,19 +1201,22 @@ def snapshot_sources(row: ActiveTopicSnapshot) -> list[dict[str, str | None]]:
             continue
         name = str(ref.get("source_name") or "").strip()
         url = str(ref.get("url") or "").strip()
+        title = str(ref.get("title") or "").strip() or None
         source_id = ref.get("source_id")
         source_id_s = str(source_id).strip() if source_id else ""
         label = name or _source_label_from_url(url)
         if not label and not url:
             continue
-        key = source_id_s or label.lower() or url
-        if key in seen:
+        # Prefer article URL so two pieces from the same outlet stay distinct.
+        key = (_normalize_url(url) if url else "") or source_id_s or label.lower()
+        if not key or key in seen:
             continue
         seen.add(key)
         out.append(
             {
                 "name": label or "source",
                 "url": url or None,
+                "title": title,
                 "source_id": source_id_s or None,
             }
         )
