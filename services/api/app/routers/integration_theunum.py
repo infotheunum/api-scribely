@@ -685,6 +685,7 @@ class DispatchModeIn(BaseModel):
 class ActiveTopicSourceOut(BaseModel):
     name: str
     url: str | None = None
+    title: str | None = None
     source_id: str | None = None
 
 
