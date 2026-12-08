@@ -880,6 +880,7 @@ def get_dispatch_pacing(db: Session = Depends(get_db)) -> DispatchPacingOut:
 class ActiveTopicSourceOut(BaseModel):
     name: str
     url: str | None = None
+    title: str | None = None
     source_id: str | None = None
 
 
