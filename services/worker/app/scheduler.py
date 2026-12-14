@@ -29,11 +29,11 @@ _STAGE_SETTING_KEYS = {
     "archival": "pipeline.archival_enabled",
 }
 
-# Only LLM draft generation is gated by generation hours / weekends.
-# RSS poll + cluster + filter keep running 24/7 so manual «Обновить темы»
-# and hourly Trends rebuild always have fresh material. Compliance stays
-# on so leftover DRAFTING can still reach review outside business hours.
-_GENERATION_STAGES = frozenset({"dispatch"})
+# Outside working hours skip continuous ingest/cluster/filter/dispatch so
+# Postgres/worker stop burning ~2 vCPU overnight (regression since #390).
+# Compliance stays on for leftover DRAFTING. Manual «Обновить темы» still
+# poll+cluster+rebuild via `_run_manual_active_topics_refresh` (no hours gate).
+_GENERATION_STAGES = frozenset({"poll", "cluster", "filter", "dispatch"})
 
 
 def _stage_enabled(session, stage: str) -> bool:
@@ -185,8 +185,8 @@ def _run_dispatch_tick() -> None:
 def _run_manual_active_topics_refresh() -> None:
     """Admin «Обновить темы сейчас»: poll+cluster+filter then rebuild.
 
-    Ignores generation_hours so weekends still refresh Trends when an editor
-    clicks the button. Auto draft dispatch stays gated separately.
+    Only off-hours ingest path: scheduled poll/cluster sleep outside generation
+    hours; this job ignores hours so a click still refreshes Trends.
     """
     from common.active_topics_rebuild import (
         consume_manual_active_topics_refresh,
