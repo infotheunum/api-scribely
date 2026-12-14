@@ -209,10 +209,12 @@ def test_stage_enabled_respects_generation_hours(clean_db, monkeypatch):
         lambda _session: False,
     )
     assert _stage_enabled(clean_db, "dispatch") is False
-    # RSS ingest stays on outside hours so Trends can refresh manually.
-    assert _stage_enabled(clean_db, "poll") is True
-    assert _stage_enabled(clean_db, "cluster") is True
+    # Continuous RSS/cluster sleep outside hours (cost); archival + compliance stay on.
+    assert _stage_enabled(clean_db, "poll") is False
+    assert _stage_enabled(clean_db, "cluster") is False
+    assert _stage_enabled(clean_db, "filter") is False
     assert _stage_enabled(clean_db, "archival") is True
+    assert _stage_enabled(clean_db, "compliance") is True
 
 
 def test_stage_enabled_inside_hours(clean_db, monkeypatch):
