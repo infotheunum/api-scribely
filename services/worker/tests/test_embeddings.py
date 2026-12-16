@@ -68,7 +68,7 @@ def test_release_if_idle_drops_model_after_quiet_gap(monkeypatch):
     monkeypatch.setattr(emb, "_model", _fake)
     emb._model()
     emb._LAST_USED_AT = emb.time.monotonic() - 1_000
-    assert emb.release_embedding_model_if_idle(idle_seconds=180) is True
+    assert emb.release_embedding_model_if_idle(idle_seconds=60) is True
     assert emb._model.cache_info().currsize == 0
     assert emb._LAST_USED_AT is None
 

@@ -31,9 +31,9 @@ EMBED_TEXT_CHARS = 2_000
 DEFAULT_EMBED_BATCH_SIZE = 4
 EMBED_BATCH_SIZE_SETTING_KEY = "dedup.embed_batch_size"
 
-# Keep the model across a short burst of new items, then drop it. A tick
-# with nothing to encode must not pay ~4 GB RSS for the rest of the shift.
-EMBED_IDLE_RELEASE_SECONDS = 180
+# Fallback idle release for callers that do not drop the model explicitly.
+# Scheduler releases after every cluster tick; this covers other paths.
+EMBED_IDLE_RELEASE_SECONDS = 60
 
 logger = logging.getLogger(__name__)
 

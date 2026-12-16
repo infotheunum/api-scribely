@@ -58,10 +58,7 @@ def _run_cluster_tick() -> None:
     """Cross-language clustering (ТЗ §4.2) — separate job so slow CPU
     embedding does not block poll/filter/dispatch."""
     from worker_app.dedup.clustering import run_clustering_cycle
-    from worker_app.dedup.embeddings import (
-        release_embedding_model,
-        release_embedding_model_if_idle,
-    )
+    from worker_app.dedup.embeddings import release_embedding_model
 
     _heartbeat()
     session = new_session()
@@ -70,10 +67,9 @@ def _run_cluster_tick() -> None:
             stats = run_clustering_cycle(session)
             if stats["attached"] or stats["created"]:
                 logger.info("clustering tick: %s", stats)
-            # Model stays warm for a few minutes after a real encode, then
-            # RSS is returned. Quiet ticks inside the work window must not
-            # keep torch resident until 18:00.
-            release_embedding_model_if_idle()
+            # Drop torch after every tick — one encode burst per minute is
+            # enough reuse; keeping MiniLM resident all shift burns ~$20/mo RAM.
+            release_embedding_model()
         else:
             # Outside generation hours (or cluster paused): free torch RSS.
             release_embedding_model()
@@ -125,6 +121,21 @@ def _run_poll_tick() -> None:
                 logger.info("archival tick: %s", stats)
     except Exception:
         logger.exception("archival tick failed unexpectedly")
+    finally:
+        session.close()
+
+    # Drop stale raw_item / orphan clusters — keeps Postgres CPU down without
+    # touching drafts or in-flight theme jobs. Also overnight-safe.
+    session = new_session()
+    try:
+        if _stage_enabled(session, "archival"):
+            from worker_app.lifecycle.data_purge import run_data_purge_cycle
+
+            purge_stats = run_data_purge_cycle(session)
+            if any(purge_stats.get(k) for k in ("raw_items", "clusters", "embeddings_cleared")):
+                logger.info("data purge tick: %s", purge_stats)
+    except Exception:
+        logger.exception("data purge tick failed unexpectedly")
     finally:
         session.close()
 
@@ -193,6 +204,7 @@ def _run_manual_active_topics_refresh() -> None:
         run_active_topics_rebuild,
     )
     from worker_app.dedup.clustering import run_clustering_cycle
+    from worker_app.dedup.embeddings import release_embedding_model
     from worker_app.filter.pipeline import run_filter_cycle
     from worker_app.ingestion.poller import poll_due_sources
 
@@ -210,6 +222,7 @@ def _run_manual_active_topics_refresh() -> None:
             cluster_stats = run_clustering_cycle(session)
             if cluster_stats.get("attached") or cluster_stats.get("created"):
                 logger.info("manual trends refresh cluster: %s", cluster_stats)
+            release_embedding_model()
         if bool(get_setting(session, _STAGE_SETTING_KEYS["filter"], True)):
             filter_stats = run_filter_cycle(session)
             if filter_stats:
